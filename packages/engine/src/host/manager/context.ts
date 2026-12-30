@@ -70,8 +70,19 @@ export type ManagerOptions = {
   readonly magic: MagicHome
 
   readonly mcp?: Readonly<Record<string, McpServerConfig>> | undefined
-  /** 预检的连接上限（毫秒）——缺省＝适配器那个实现级常量；用例把它调小。 */
+  /** Engine 托管 MCP 的连接上限（毫秒）——缺省取适配器实现级常量；用例可调小。 */
   readonly mcpConnectTimeoutMs?: number | undefined
+  /** 测试注入 HTTP MCP fetch。 */
+  readonly mcpFetch?: import('@magic/agent-core').FetchLike | undefined
+  /** MCP 按需连接生命周期参数（测试可覆盖缩短窗口）。 */
+  readonly mcpLifecycle?:
+    | {
+        readonly idleTimeoutMs?: number
+        readonly catalogTtlMs?: number
+        readonly backoffBaseMs?: number
+        readonly backoffMaxMs?: number
+      }
+    | undefined
   /** 时钟——缺省 `Date.now`。 */
   readonly now?: (() => number) | undefined
   /** 生命探测的间隔（毫秒）——缺省 5 秒；见 `PROBE_INTERVAL_MS`。 */
@@ -80,7 +91,7 @@ export type ManagerOptions = {
   readonly stopGraceMs?: number | undefined
   /** 停止时 TERM 之后再等多久才 KILL（毫秒）——缺省三秒；见 `STOP_KILL_MS`。 */
   readonly stopKillMs?: number | undefined
-  /** **组级保活宽限**（三期）：主+子全部空闲且无连接后，再留这一段才回收执行者。缺省 30 分钟。 */
+  /** 组级保活宽限：主+子全部空闲且无连接后，再留这一段才回收执行者。缺省 30 分钟。 */
   readonly keepAliveMs?: number | undefined
   /** 诊断——缺省不打印（**这条线上不写业务日志**）。 */
   readonly log?: ((line: string) => void) | undefined
@@ -154,9 +165,8 @@ export type NativeSessionsQuery = {
 type ManagerRuntime = {
   read(): Promise<{
     canChangeData: boolean
-    mcp: { session: string; gen: number | null; servers: readonly McpCatalogRow[] }[]
+    mcp: readonly McpCatalogRow[]
   }>
-  reconnect(session: string, gen: number, name: string): Promise<string>
 }
 
 /** 一摊运行的全部可变状态与跨模块助手；模块只通过这一份对象读写。 */
@@ -193,14 +203,8 @@ export type ManagerContext = {
   record: ManagerRecord
   mcpCatalog: readonly McpCatalogRow[]
   probed: readonly McpProbeRow[]
-  /** 依据当前最新配置与活执行者状态重算管理者侧 MCP 目录与探测投影。 */
-  refreshMcpProjection?: (broadcastToBlank?: boolean) => void
-  /** 若磁盘 config.json 指纹领先于 watcher 去抖窗口，立即补读最新 mcp.servers。 */
-  syncMcpCatalogFromDisk?: () => void
-  /** 读取当前管理者侧 MCP 配置代次（在发车前捕获，防止启动途中配置升级被误标成新版）。 */
-  currentMcpVersion?: () => number
-  /** 标记执行者已读取或已同步的 MCP 配置代次，用于区分旧代陈旧状态。 */
-  markExecutorMcpVersion?: (executor: Executor, version?: number) => void
+  /** Engine 主进程唯一的 MCP 托管服务。 */
+  mcpHost: import('./mcp.ts').ManagerMcpHost
 
   // —— 工作环境与会话 ——
   environments: Map<string, import('../../state/work-environment.ts').WorkEnvironment>

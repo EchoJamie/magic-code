@@ -1,4 +1,5 @@
 import type { AgentId, Command, KernelEvent } from '@magic/protocol'
+import { mcpHint } from '../boards/capabilities/mcp.ts'
 import type { createModelSettings, ModelNavigation } from '../boards/capabilities/model-settings.ts'
 import type { createMemoryPicker } from '../boards/records/memory-picker.ts'
 import type { createSessionPicker } from '../boards/records/session-picker.ts'
@@ -619,17 +620,21 @@ export function createOverlayController(deps: OverlayControllerDeps) {
     },
     onMcpCatalog: (event: Extract<KernelEvent, { kind: 'mcp.catalog' }>): void => {
       const pickers = deps.getOverlayPickers()
+      let missingServer: string | undefined
       if (waiting === 'mcp') {
         waiting = null
         if (mcpServer === '' || event.data.servers.some((one) => one.server === mcpServer)) {
           pickers.openMcpPicker(mcpServer)
+        } else {
+          missingServer = mcpServer
         }
       } else {
         pickers.refreshMcpPicker()
       }
       const latest = deps.getView()
       if (latest.loading?.command === '/mcp') deps.commit({ ...latest, loading: null })
-      if (event.data.note !== undefined) deps.commit(appendReceipt(deps.getView(), event.data.note))
+      const note = event.data.note ?? (missingServer !== undefined ? mcpHint(event.data, missingServer) : undefined)
+      if (note !== undefined) deps.commit(appendReceipt(deps.getView(), note))
     },
     onWebState: (event: Extract<KernelEvent, { kind: 'web.state' }>): void => {
       const pickers = deps.getOverlayPickers()

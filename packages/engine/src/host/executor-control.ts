@@ -1,4 +1,4 @@
-import type { AgentModelConfig, Diagnostics, McpCatalogRow } from '@magic/protocol'
+import type { AgentModelConfig, Diagnostics } from '@magic/protocol'
 import type { ProcessLedger } from '@magic/agent-core'
 import type { WorkEnvironment } from '../state/work-environment.ts'
 import type { RunRecord } from './facts.ts'
@@ -97,7 +97,6 @@ export function createExecutorControl(
   const pendingTidies = new Map<number, { request: { requestId: string; focus?: string }; signal: AbortSignal }[]>()
   const configurationWaiters = new Map<string, { executor: Executor; resolve: () => void; reject: (error: Error) => void }>()
   const readyWaiters = new Map<number, { resolve: () => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-  const executorSettings = new WeakMap<Executor, readonly McpCatalogRow[]>()
   const settingsReplies = new Map<string, { executor: Executor; resolve: (note: string) => void; reject: (error: Error) => void }>()
   /** ready 前到达的设置/诊断请求按执行者对象隔离排队，ready 时刻原序补发并起表超时，退出/收代就地拒绝。 */
   const pendingSettings = new WeakMap<Executor, { request: string; message: ManagerToExecutor; arm: () => void }[]>()
@@ -137,7 +136,7 @@ export function createExecutorControl(
     pendingCommands.delete(executor)
     pendingBtws.delete(executor)
   }
-  function settingsToExecutor(executor: Executor, server?: string, inspect = false, diagnostics?: Diagnostics): Promise<string> {
+  function settingsToExecutor(executor: Executor, diagnostics?: Diagnostics): Promise<string> {
     return new Promise((resolve, reject) => {
       if (executor.run.ended !== undefined) {
         reject(new Error('执行实例已结束，设置受理未确认；请重新读取'))
@@ -175,11 +174,7 @@ export function createExecutorControl(
       })
       const message: ManagerToExecutor = diagnostics
         ? { t: 'diagnostics.sync', request, value: diagnostics }
-        : inspect
-          ? { t: 'settings.inspect', request }
-          : server === undefined
-            ? { t: 'settings.sync', request }
-            : { t: 'settings.reconnect', request, server }
+        : { t: 'settings.sync', request }
       if (!executor.run.ready) {
         let queue = pendingSettings.get(executor)
         if (queue === undefined) {
@@ -338,8 +333,6 @@ export function createExecutorControl(
       }
     },
     settings: settingsToExecutor,
-    servers: (executor: Executor) => executorSettings.get(executor),
-    observe: (executor: Executor, servers: readonly McpCatalogRow[]) => executorSettings.set(executor, servers),
     configure(executor: Executor, model: AgentModelConfig): Promise<void> {
       return new Promise((resolve, reject) => {
         const requestId = crypto.randomUUID()
@@ -430,7 +423,6 @@ export function createExecutorControl(
       }
     },
     synced(executor: Executor, message: Extract<ExecutorToManager, { t: 'settings.synced' }>): void {
-      executorSettings.set(executor, message.mcp)
       const pending = settingsReplies.get(message.request)
       if (pending?.executor !== executor) return
       settingsReplies.delete(message.request)

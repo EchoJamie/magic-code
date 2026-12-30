@@ -2,15 +2,13 @@
  * **外部服务器一屏**（`/mcp`）——规格即测试。
  *
  * 出处：设计 · MCP 接入「查询、审批与失败恢复」——「`/mcp` 纯查询已配置身份、连接状态和
- * 工具数；`/mcp <服务器>` 看工具/错误。状态区分连接中、可用、不可用、未获启动授权；
- * 无配置指向实际 Magic 配置入口」「`/mcp reconnect <服务器>` 显式重连」；呈现形态＝
- * **左下抽屉**（与 `/grants` · `/skills` 同位置同开合）。
+ * 工具数；`/mcp <服务器>` 看工具/错误。状态区分未连接、连接中、可用、不可用；
+ * 无配置指向实际 Magic 配置入口」；呈现形态＝**左下抽屉**（与 `/grants` · `/skills` 同位置同开合）。
  *
  * 这一层测**键位语义与视图**（不起 Ink）：抽屉开在哪儿、发什么命令、回执与刷新怎么走、
  * 回车为什么不改变任何东西。屏面那一条另有一例（用户看的是屏，视图字段答不了那句话）。
  *
- * ⚠️ 状态那一格只有三态（连接中 / 可用 / 不可用）：**「未获启动授权」这一版不产生**
- * ——连不连只由用户显式配置决定（配置文件里写着的那些本身就是授权）。
+ * 状态四态（未连接 / 连接中 / 可用 / 不可用），连不连只由用户显式配置决定。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -108,7 +106,7 @@ describe('`/mcp` · 查询那一屏', () => {
     expect(picker?.hint).toContain('/mcp <名字> 看那一台的工具与错误')
   })
 
-  test('连接中也照报（状态那一格三态都在）', () => {
+  test('连接中也照报（状态那一格四态齐备）', () => {
     const app = live()
     open(app, { servers: [server({ state: { status: 'connecting' } })] })
 
@@ -196,14 +194,11 @@ describe('`/mcp <服务器>` · 那一台的明细', () => {
     expect(app.picker()?.hint).toContain('服务器要认证（HTTP 401）')
   })
 
-  test('点了名却没有这一台：不开抽屉，内核那一句缘由落成记录区一行', () => {
+  test('点了名却没有这一台：不开抽屉，真实无 note 的 mcp.catalog 仍给出明确提示', () => {
     const app = live()
     app.type('/mcp 没这一台')
     app.press(ENTER)
-    // 内核的答复：名录照给，缘由写在 `note` 上（那一条命令的**结果**）
-    app.spy.emit(
-      event('mcp.catalog', { servers: [server()], note: '没有配这一台：「没这一台」' }),
-    )
+    app.spy.emit(event('mcp.catalog', { servers: [server()] }))
 
     expect(app.picker()).toBeUndefined()
     expect(app.said()).toContain('没有配这一台')
@@ -220,42 +215,54 @@ describe('`/mcp <服务器>` · 那一台的明细', () => {
   })
 })
 
-describe('`/mcp reconnect <服务器>` · 显式重连', () => {
-  test('发的是 `mcp.reconnect`；答复那一句留成回执，读数照新的一份铺', () => {
-    const app = live()
-    app.type('/mcp reconnect remote')
-    app.press(ENTER)
-
-    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect remote","type":"input.submit"}, { type: 'mcp.reconnect', server: 'remote' }])
-
-    // 重连的答复：新读数 ＋ 一句结果
-    app.spy.emit(
-      event('mcp.catalog', {
-        servers: [server({ tools: ['echo', 'snapshot', 'late'] })],
-        note: '已重连「remote」',
-      }),
-    )
-
-    // 抽屉照着新的那一份铺（这一台点名开的就是明细那一屏）
-    expect(app.picker()?.rows.map((row) => row.label)).toEqual(['echo', 'snapshot', 'late'])
-    expect(app.said()).toContain('已重连「remote」')
-  })
-
-  test('`reconnect-db` 这种**合法服务器名**不当成重连指令（按完整命令词认）', () => {
-    const app = live()
-    open(app, { servers: [server({ server: 'reconnect-db', tools: ['echo'] })] }, '/mcp reconnect-db')
-
-    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect-db","type":"input.submit"}, { type: 'mcp.list' }])
-    expect(app.picker()?.rows.map((row) => row.label)).toEqual(['echo']) // 开的是它的明细
-  })
-
-  test('没说要重连哪一台：回一句用法，不发命令', () => {
+describe('`/mcp` 只读参数查询', () => {
+  test('`/mcp reconnect` 与 `/mcp reconnect-db` 均按普通服务器名只读查询', () => {
     const app = live()
     app.type('/mcp reconnect')
     app.press(ENTER)
 
-    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect","type":"input.submit"}])
-    expect(app.view().toast?.message).toContain('/mcp reconnect <名字>')
+    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, { local: true, ref: expect.any(String), refs: [], text: '/mcp reconnect', type: 'input.submit' }, { type: 'mcp.list' }])
+    app.spy.emit(event('mcp.catalog', { servers: [server({ server: 'reconnect', tools: ['ping'] })] }))
+    expect(app.picker()?.rows.map((row) => row.label)).toEqual(['ping'])
+
+    const app2 = live()
+    open(app2, { servers: [server({ server: 'reconnect-db', tools: ['echo'] })] }, '/mcp reconnect-db')
+    expect(app2.spy.commands).toEqual([{ type: 'skills.list' }, { local: true, ref: expect.any(String), refs: [], text: '/mcp reconnect-db', type: 'input.submit' }, { type: 'mcp.list' }])
+    expect(app2.picker()?.rows.map((row) => row.label)).toEqual(['echo'])
+  })
+
+  test('`/mcp reconnect remote` 不再拆成重连子命令，且未命中服务器名时有明确反馈', () => {
+    const app = live()
+    app.type('/mcp reconnect remote')
+    app.press(ENTER)
+
+    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, { local: true, ref: expect.any(String), refs: [], text: '/mcp reconnect remote', type: 'input.submit' }, { type: 'mcp.list' }])
+    app.spy.emit(event('mcp.catalog', { servers: [server({ server: 'remote' })] }))
+    expect(app.picker()).toBeUndefined()
+    expect(app.said()).toContain('没有配这一台')
+  })
+
+  test('实时刷新保留 0 工具 / 报错面板并更新提示；移除目标服务器才关闭并回执', () => {
+    const app = live()
+    open(app, { servers: [server({ server: 'broken', state: { status: 'connecting' }, tools: [] })] }, '/mcp broken')
+    expect(app.picker()?.rows).toEqual([])
+    expect(app.picker()?.hint).toContain('还在连')
+
+    app.spy.emit(event('mcp.catalog', { servers: [server({ server: 'broken', state: { status: 'unavailable', reason: 'HTTP 503' }, tools: [] })] }))
+    expect(app.picker()).toBeDefined()
+    expect(app.picker()?.hint).toContain('不可用')
+    expect(app.picker()?.hint).toContain('HTTP 503')
+
+    app.spy.emit(event('mcp.catalog', { servers: [] }))
+    expect(app.picker()).toBeUndefined()
+    expect(app.said()).toContain('没有配这一台')
+
+    const appOverview = live()
+    open(appOverview, { servers: [server({ server: 'only' })] })
+    appOverview.spy.emit(event('mcp.catalog', { servers: [] }))
+    expect(appOverview.picker()).toBeDefined()
+    expect(appOverview.picker()?.rows).toEqual([])
+    expect(appOverview.picker()?.hint).toContain('配置里写 mcp.servers 才连')
   })
 })
 

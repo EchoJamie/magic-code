@@ -15,6 +15,7 @@ import {
   SOFTWARE_VERSION,
   TRANSIENT_EVENT_KINDS,
   apiKeyEnvVarOf,
+  decodeNativeMessage,
   expandHome,
   formatSoftwareVersion,
   isValidMcpToolName,
@@ -346,7 +347,6 @@ export function routesCarryModelSwitch(): void {
     onPathIdentify: () => undefined,
     onImageExport: () => undefined,
     onMcpList: () => undefined,
-    onMcpReconnect: () => undefined,
     onWebList: () => undefined,
     onWebConfigure: () => undefined,
   }
@@ -492,9 +492,7 @@ describe('事件契约', () => {
       // 引用了哪几份在 `UserPayload.refs`，读没读在工具条目里），落库＝把同一件事存第二遍。
       // 重放要的是「当时到底读了什么」（读条目就有），不是「屏上闪过一句什么」。
       'input.unread',
-      // 外部服务器一屏同列——**同一条判据的第五处**（状态挂在连接上、工具表是
-      // 发现的结果，都不在库里），且 `/mcp` 也是反复看的动作。重连也不落库：
-      // 它不产生外部效果（重放要的是「发生过什么」）。
+      // 外部服务器一屏同列——状态挂在连接上、工具表是发现的结果，都不在库里，且 `/mcp` 是反复看的动作。
       'mcp.catalog',
       // 计划变更同列——**原锚**是「读出来的不落库」（所有读侧事件都遵循此规则）；
       // **为何变**：计划也开了一条读面（清单要落进界面，条目落账之后报一声）；
@@ -645,5 +643,63 @@ describe('软件版本解析与格式化', () => {
     expect(SOFTWARE_FULL_VERSION).toBe(
       formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'semver'),
     )
+  })
+})
+
+describe('原生运行态 MCP 契约编解码', () => {
+  test('拒绝已退场的 native.runtime.reconnect 并校验 Engine 级 McpCatalogRow', () => {
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.reconnect',
+        request: 'r1',
+        serviceInstance: 'eng-1',
+        session: 's1',
+        gen: 1,
+        name: 'docs',
+      }),
+    ).toBeUndefined()
+
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.result',
+        request: 'r2',
+        serviceInstance: 'eng-1',
+        canChangeData: true,
+        mcp: [
+          {
+            server: 'docs',
+            transport: 'http',
+            state: { status: 'available' },
+            tools: ['search'],
+            rejected: [],
+          },
+          {
+            server: 'broken',
+            transport: 'stdio',
+            state: { status: 'unavailable', reason: '找不到可执行文件' },
+            tools: [],
+            rejected: [{ tool: 'bad tool', reason: '名称不合规' }],
+          },
+        ],
+      }),
+    ).toBeDefined()
+
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.result',
+        request: 'r3',
+        serviceInstance: 'eng-1',
+        mcp: [{ session: 's1', gen: 1, servers: [] }],
+      }),
+    ).toBeUndefined()
+
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.result',
+        request: 'r4',
+        serviceInstance: 'eng-1',
+        mcp: [{ server: 'docs', transport: 'http', state: { status: 'unavailable' }, tools: [], rejected: [] }],
+      }),
+    ).toBeUndefined()
   })
 })

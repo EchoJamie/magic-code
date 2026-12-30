@@ -232,6 +232,24 @@ export type McpToolInfo = {
   readonly unavailable?: string
 }
 
+/** 跨进程传递的可序列化外部工具描述（不包含本地 Ajv 校验闭包）。 */
+export type McpToolDescriptor = {
+  readonly name: string
+  readonly description?: string
+  readonly parameters: JsonSchema
+}
+
+/** Engine 主进程推送给 Executor 的单台 MCP 服务器完整快照。 */
+export type McpServerSnapshot = {
+  readonly server: string
+  readonly transport: 'stdio' | 'http'
+  readonly state: McpConnectionState
+  readonly tools: readonly McpToolDescriptor[]
+  readonly rejected: readonly McpToolRejection[]
+  /** 服务器配置代次；同名服务器变更配置时递增，供 Proxy 替换条目并拒发旧绑定闭包。 */
+  readonly generation?: number
+}
+
 /**
  * **一件被拒收的外部工具**——服务器报了它，我们没用。
  *

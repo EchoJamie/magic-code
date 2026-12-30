@@ -95,7 +95,7 @@ function record(name: string, type: ts.Type, tags: string[]) {
 
 // 判别字段位于对象本身；Swift 的默认关联值编码会额外包一层 case 名。
 function union(name: string, variants: readonly ts.Type[], tags: string[] = []): string {
-  const key = ['t', 'type', 'kind', 'action', 'mode'].find(k =>
+  const key = ['t', 'type', 'kind', 'action', 'mode', 'status'].find(k =>
     !tags.includes(k) && variants.every(t => {
       const p = t.getProperty(k)
       return p && checker.getTypeOfSymbol(p).isStringLiteral()

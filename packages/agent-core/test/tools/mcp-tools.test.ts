@@ -25,7 +25,6 @@ function stub(tools: readonly McpToolInfo[]): McpConnection {
     rejected: [],
     call: async (): Promise<McpCallOutcome> => ({ kind: 'failed', failure: 'not-sent', reason: '桩' }),
     close: async () => {},
-    reconnect: async () => {},
   }
 }
 

@@ -197,7 +197,7 @@ function createLedgerLauncher(storeGetter: () => ReturnType<typeof createRecords
           return
         }
         if (msg.t === 'diagnostics.sync' || msg.t === 'settings.sync') {
-          executorLink.send({ t: 'settings.synced', request: msg.request, mcp: [] })
+          executorLink.send({ t: 'settings.synced', request: msg.request })
           return
         }
         if (msg.t === 'collaboration.wake' || msg.t === 'collaboration.input') {

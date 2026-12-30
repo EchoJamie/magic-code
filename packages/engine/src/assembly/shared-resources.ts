@@ -47,8 +47,16 @@ export type SharedResourcesDeps = {
     readonly records?: RecordsStore | undefined
     readonly modelFetch?: FetchLike | undefined
     readonly executionId?: string | undefined
+    readonly mcp?: McpServers | undefined
     readonly mcpTimeouts?:
-      | { readonly connectTimeoutMs?: number; readonly callTimeoutMs?: number }
+      | {
+          readonly connectTimeoutMs?: number
+          readonly callTimeoutMs?: number
+          readonly idleTimeoutMs?: number
+          readonly catalogTtlMs?: number
+          readonly backoffBaseMs?: number
+          readonly backoffMaxMs?: number
+        }
       | undefined
     readonly readonlyWake?: true | undefined
   }
@@ -60,6 +68,7 @@ export type SharedResourcesDeps = {
   readonly savedAgent?: CollabMember | undefined
   readonly onHubError: (error: unknown) => void
   readonly onAfterEmit?: ((event: KernelEvent) => void) | undefined
+  readonly onMcpChange?: (() => void) | undefined
 }
 
 export type SharedResources = {
@@ -72,6 +81,7 @@ export type SharedResources = {
   readonly ledger: ProcessLedger
   readonly backgroundDir: string | undefined
   readonly mcp: McpServers
+  readonly ownsMcp: boolean
   readonly mcpTools: () => readonly ToolDefinition[]
   readonly projectRules: ProjectRules
   readonly rulesSources: () => readonly string[]
@@ -114,21 +124,37 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
     signal,
   })
 
-  const mcp: McpServers = createMcpServers({
-    environment,
-    cwd: workspace.defaultRoot(),
-    signal,
-    fetch: network.fetch,
-    process: createBunProcessPort(),
-    servers: deps.savedAgent?.readonly === true ? {} : loaded.config.mcp?.servers ?? {},
-    ledger,
-    ...(options.mcpTimeouts?.connectTimeoutMs === undefined
-      ? {}
-      : { connectTimeoutMs: options.mcpTimeouts.connectTimeoutMs }),
-    ...(options.mcpTimeouts?.callTimeoutMs === undefined
-      ? {}
-      : { callTimeoutMs: options.mcpTimeouts.callTimeoutMs }),
-  })
+  const ownsMcp = deps.savedAgent?.readonly === true || options.readonlyWake === true || options.mcp === undefined
+  const mcp: McpServers = !ownsMcp
+    ? options.mcp!
+    : createMcpServers({
+        environment,
+        cwd: workspace.defaultRoot(),
+        signal,
+        fetch: network.fetch,
+        process: createBunProcessPort(),
+        servers: (deps.savedAgent?.readonly === true || options.readonlyWake === true) ? {} : loaded.config.mcp?.servers ?? {},
+        ledger,
+        ...(options.mcpTimeouts?.connectTimeoutMs === undefined
+          ? {}
+          : { connectTimeoutMs: options.mcpTimeouts.connectTimeoutMs }),
+        ...(options.mcpTimeouts?.callTimeoutMs === undefined
+          ? {}
+          : { callTimeoutMs: options.mcpTimeouts.callTimeoutMs }),
+        ...(options.mcpTimeouts?.idleTimeoutMs === undefined
+          ? {}
+          : { idleTimeoutMs: options.mcpTimeouts.idleTimeoutMs }),
+        ...(options.mcpTimeouts?.catalogTtlMs === undefined
+          ? {}
+          : { catalogTtlMs: options.mcpTimeouts.catalogTtlMs }),
+        ...(options.mcpTimeouts?.backoffBaseMs === undefined
+          ? {}
+          : { backoffBaseMs: options.mcpTimeouts.backoffBaseMs }),
+        ...(options.mcpTimeouts?.backoffMaxMs === undefined
+          ? {}
+          : { backoffMaxMs: options.mcpTimeouts.backoffMaxMs }),
+        ...(deps.onMcpChange === undefined ? {} : { onChange: deps.onMcpChange }),
+      })
 
   const mcpTools = (): readonly ToolDefinition[] =>
     mcp.connections.flatMap((connection) => [...defineMcpTools(connection)])
@@ -240,6 +266,7 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
     ledger,
     backgroundDir,
     mcp,
+    ownsMcp,
     mcpTools,
     projectRules,
     rulesSources,

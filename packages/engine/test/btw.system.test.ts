@@ -156,6 +156,7 @@ function sseToolCallResponse(model: string, name: string, args: Record<string, u
 function createRealExecutorLauncher(options: {
   readonly tools?: readonly ToolDefinition[]
   readonly onSpawn?: () => void
+  readonly beforeRun?: (request: ExecutorSpawn) => Promise<void> | void
 }): ExecutorLauncher {
   return {
     spawn(request: ExecutorSpawn): ExecutorSpawned {
@@ -163,6 +164,7 @@ function createRealExecutorLauncher(options: {
       const controller = new AbortController()
       const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
       const done = Promise.resolve()
+        .then(() => options.beforeRun?.(request))
         .then(() =>
           runExecutor({
             ...request,
@@ -1954,7 +1956,8 @@ setInterval(() => {}, 10000);
     expect(cColdObserver).toBeDefined()
     if (cColdObserver === undefined) return
     mcpClients.push(cColdObserver)
-    expect(cColdObserver.mcp.find((m) => m.server === 'mini')?.state.status).toBe('idle')
+    // MCP 由 Engine 主进程统一托管：无论冷态 /btw 是否启动或崩溃，全局目录均由 Manager 维持 available。
+    expect(cColdObserver.mcp.find((m) => m.server === 'mini')?.state.status).toBe('available')
     const obsEvs: KernelEvent[] = []
     cColdObserver.onEvent((e) => obsEvs.push(e))
     cColdObserver.send({ type: 'mcp.list' })
@@ -1962,12 +1965,13 @@ setInterval(() => {}, 10000);
     const mcpListEv = obsEvs.findLast(
       (e): e is Extract<KernelEvent, { kind: 'mcp.catalog' }> => e.kind === 'mcp.catalog',
     )
-    expect(mcpListEv?.data.servers.find((s) => s.server === 'mini')?.state.status).toBe('idle')
+    expect(mcpListEv?.data.servers.find((s) => s.server === 'mini')?.state.status).toBe('available')
 
     const snapDuringMcpBtw = readSqliteSnapshot(mcpMagic.base)
     expect(snapDuringMcpBtw).toEqual(snapBeforeMcpBtw)
 
-    // 强杀 readonlyWake 子进程（模拟 OOM / SIGKILL 崩溃），验证其 stdio MCP 子进程被按组回收且 SQLite 仍零写入
+    // 强杀 readonlyWake 子进程（模拟 OOM / SIGKILL 崩溃），验证不影响 Engine 托管的共享 stdio MCP 且 SQLite 仍零写入；
+    // 停止 Engine Manager 后共享 stdio MCP 子进程才被彻底回收。
     const isPidAlive = (pid: number): boolean => {
       try {
         process.kill(pid, 0)
@@ -1979,9 +1983,12 @@ setInterval(() => {}, 10000);
     expect(childHandles.length).toBe(1)
     childHandles[0]!.kill?.()
     await waitUntil(() => mcpStarted.manager.executors().length === 0, '崩溃 readonlyWake 已退场')
-    await waitUntil(() => !isPidAlive(trackedMcpPid!), '崩溃 readonlyWake 自有 stdio MCP 子进程已被回收', 4_000)
+    expect(isPidAlive(trackedMcpPid!)).toBe(true)
     await new Promise((r) => setTimeout(r, 240))
     expect(readSqliteSnapshot(mcpMagic.base)).toEqual(snapBeforeMcpBtw)
+    mcpStarted.manager.stop('r4 mcp verify reap')
+    await mcpStarted.manager.waitUntilExit()
+    await waitUntil(() => !isPidAlive(trackedMcpPid!), 'Engine 退出后共享 stdio MCP 子进程已被回收', 4_000)
 
     // --- Part B: 环境变量 API Key 冷态 /btw 透传与 WorkEnvironment 隔离 + 协作子成员未就绪切模与 --model 保护 ---
     const envRoot = mkdtempSync(join(tmpdir(), 'magic-btw-r4-env-'))
@@ -2113,7 +2120,23 @@ setInterval(() => {}, 10000);
     }
 
     const envPaths = runPathsOf(envMagic, '/tmp')
-    const baseEnvLauncher = createRealExecutorLauncher({})
+    let holdSub1Run = false
+    let releaseSub1Run: (() => void) | undefined
+    let onSub1RunEntered: (() => void) | undefined
+    const baseEnvLauncher = createRealExecutorLauncher({
+      beforeRun: async (request) => {
+        if (holdSub1Run && request.session === sCollabSub1 && request.readonlyWake === true) {
+          onSub1RunEntered?.()
+          await new Promise<void>((resolve) => {
+            releaseSub1Run = resolve
+          })
+        }
+      },
+    })
+    cleanups.push(() => {
+      holdSub1Run = false
+      releaseSub1Run?.()
+    })
     const spawnedEnvRecords: Array<{ session: string | null; readonlyWake: boolean; env: Record<string, string> }> = []
     const envStarted = await startManager({
       paths: envPaths,
@@ -2228,12 +2251,12 @@ setInterval(() => {}, 10000);
     await waitUntil(() => envStarted.manager.executors().length === 0, '协作写者退场')
 
     // 2) 协作子成员在 !ready 但已有活跃排队 /btw 时切换模型（pendingConfigures 保序刷新），且不篡改显式 --model cantrip 窗口
-    let mcpInitEnteredResolve!: () => void
-    const mcpInitEnteredPromise = new Promise<void>((r) => {
-      mcpInitEnteredResolve = r
+    let sub1RunEnteredResolve!: () => void
+    const sub1RunEnteredPromise = new Promise<void>((r) => {
+      sub1RunEnteredResolve = r
     })
-    onHttpMcpInitEntered = mcpInitEnteredResolve
-    holdHttpMcpInit = true
+    onSub1RunEntered = sub1RunEnteredResolve
+    holdSub1Run = true
 
     const cSub1A = await connectManager(envPaths.socket, {
       cwd: realEnvWs,
@@ -2258,12 +2281,12 @@ setInterval(() => {}, 10000);
       requestId: 'r-preready-1',
       text: '未就绪期间切模验证',
     })
-    await mcpInitEnteredPromise
+    await sub1RunEnteredPromise
     cSub1B.send({ type: 'model.switch', choice: 'arcane' })
     await new Promise((r) => setTimeout(r, 40))
-    holdHttpMcpInit = false
-    onHttpMcpInitEntered = undefined
-    releaseHttpMcpInit?.()
+    holdSub1Run = false
+    onSub1RunEntered = undefined
+    releaseSub1Run?.()
 
     await waitUntil(
       () =>

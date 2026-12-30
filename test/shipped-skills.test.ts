@@ -55,6 +55,7 @@ const RETIRED_IDENTIFIERS = [
   'worktree_leave',
   'worktree_remove',
   '/goal clear',
+  '/mcp reconnect',
   '--check',
   '--script',
   '--settings',

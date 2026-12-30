@@ -35,7 +35,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | 生效时机 | 覆盖配置项 | 说明 |
 | --- | --- | --- |
 | **本机终端偏好（独立于目标节点）** | `preferences.json`（`statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`、`voice`） | TUI 在本机读写偏好，用文件锁和原子替换保存，通过父目录 `fs.watch` 在多窗口间同步。Mac 设置窗口通过随包的 `magic-engine settings --home <用户目录> --preferences --stdin` 读写同一份偏好，无需启动常驻引擎。在设置页按 ⌘R 可重新读取。启动时若文件损坏，TUI 降级为默认偏好并显性告警，且 `/config` 写盘会拒写以防覆盖原文件 |
-| **Engine 实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 按服务器增量连接/重连/释放（未变更条目不断开），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求、`/skills` 与 `/` 补全立即生效；`models` 与 `defaultTier` 变更保留已运行会话/Agent 当前锁定的模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效；空白窗口与活会话 `/mcp` 和日志等级实时刷新 |
+| **Engine 实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 由 Engine 主进程统一托管并跨会话共享，按服务器增量连接/更新/释放（未变更条目不断开；断流、过期、崩溃及离线恢复均自动完成），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求、`/skills` 与 `/` 补全立即生效；`models` 与 `defaultTier` 变更保留已运行会话/Agent 当前锁定的模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效；空白窗口与活会话 `/mcp` 和日志等级实时刷新 |
 | **新会话 / 新派生 Worker 生效** | `workspaceRoots`、`agentRoles` | 不改写已运行会话已锚定的工作区根，也不篡改已运行 Worker 的角色提示词与工具边界；新开启的会话或新派生的 Worker 采用最新配置 |
 | **需要重启 Engine** | 切换 `<magicBase>` 数据目录、二进制升级 | 仅此两类变更需要重启 Engine，常规配置编辑无需重启 |
 

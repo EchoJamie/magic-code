@@ -164,7 +164,7 @@ export type ObservationContext = {
   /** 无执行者时保存的明确模型选择；缺省读配置默认，不构造注册表。 */
   readonly selection?: ModelSelectionRef
   readonly switch?: ModelSwitchRequest
-  /** 管理者的预检原始目录，不在查询时连接 MCP。 */
+  /** Engine 托管的外部服务器目录。 */
   readonly mcp: readonly McpCatalogRow[]
   /** 可选覆盖用于检测 env API key 的环境变量集合。 */
   readonly env?: Readonly<Record<string, string | undefined>>

@@ -37,6 +37,7 @@ import {
   type EventStamper,
   type FetchLike,
   type HookDiagnostic,
+  type McpServers,
   type ModelGateway,
   type ModelInfoService,
   type ModelRegistry,
@@ -98,8 +99,16 @@ export type AssembleOptions = {
   readonly prompt?: EnvironmentVars | undefined
   readonly magic: MagicHome
 
+  readonly mcp?: McpServers | undefined
   readonly mcpTimeouts?:
-    | { readonly connectTimeoutMs?: number; readonly callTimeoutMs?: number }
+    | {
+        readonly connectTimeoutMs?: number
+        readonly callTimeoutMs?: number
+        readonly idleTimeoutMs?: number
+        readonly catalogTtlMs?: number
+        readonly backoffBaseMs?: number
+        readonly backoffMaxMs?: number
+      }
     | undefined
 
   readonly sudoAuth?: SudoValidator | undefined
@@ -132,7 +141,6 @@ export type Assembly = {
   cancelBtw(session: string, forkId: string, requestId?: string): void
   closeBtw(session: string, forkId: string): void
   refreshSettings(): Promise<void>
-  reconnectMcp(server: string): Promise<string>
   hasPendingInput(): boolean
   hasPendingLedgerInput(): boolean
   wakeCollaboration(): void
@@ -150,6 +158,8 @@ export type Assembly = {
   readonly paths: { readonly database: string; readonly blobs: string }
   notices(): Promise<readonly string[]>
   readonly mcpServers: () => readonly McpServerView[]
+  /** 外部注入代理收到更新时，同步最新 `mcp.catalog` 投影。 */
+  readonly emitMcpCatalogIfChanged?: () => void
   ready(): Promise<void>
   shutdown(): Promise<void>
   readonly contextWindow: number | null
@@ -208,10 +218,17 @@ export function assemble(options: AssembleOptions): Assembly {
 
   let lastGitKey: string | undefined
   let gitSensitiveTool: ((toolName: string) => boolean) | undefined
+  let emitMcpCatalogRef: (() => void) | undefined
+  let refreshMcpIfStaleRef: (() => void) | undefined
   const execCallIds = new Set<number>()
   const handleAfterEmit = (event: KernelEvent): void => {
     if (event.kind === 'tool.call' && gitSensitiveTool?.(event.data.name) === true) execCallIds.add(event.id)
-    if (event.kind === 'turn.start' || event.kind === 'turn.end') {
+    if (event.kind === 'turn.start') {
+      refreshMcpIfStaleRef?.()
+      emitGitStateRef?.(false)
+      return
+    }
+    if (event.kind === 'turn.end') {
       emitGitStateRef?.(false)
       return
     }
@@ -230,6 +247,7 @@ export function assemble(options: AssembleOptions): Assembly {
       records: options.records,
       modelFetch: options.modelFetch,
       executionId: options.executionId,
+      mcp: options.mcp,
       mcpTimeouts: options.mcpTimeouts,
       ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
     },
@@ -244,8 +262,11 @@ export function assemble(options: AssembleOptions): Assembly {
       handleHubError(error)
     },
     onAfterEmit: handleAfterEmit,
+    onMcpChange: () => {
+      emitMcpCatalogRef?.()
+    },
   })
-  const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, rulesSources, rulesLinkSources, skills, syncSources, materials, recordsStore, hub, sink } = resources
+  const { coding, network, fetch, lifetime, ledger, mcp, ownsMcp, mcpTools, projectRules, rulesSources, rulesLinkSources, skills, syncSources, materials, recordsStore, hub, sink } = resources
   try {
   gitSensitiveTool = coding.mayAffectGitState
 
@@ -666,6 +687,8 @@ export function assemble(options: AssembleOptions): Assembly {
       sink.emit(stampTransient('mcp.catalog', mcpCatalog(servers)))
     }
   }
+  emitMcpCatalogRef = emitMcpCatalogIfChanged
+  refreshMcpIfStaleRef = () => mcp.refreshIfStale()
 
   const readLatestConfig = (): LoadedConfig => {
     const stamp = configStampOf(loaded.path)
@@ -683,9 +706,11 @@ export function assemble(options: AssembleOptions): Assembly {
     if (skillsSourcesChanged) {
       lastSkillsSourcesSignature = nextSkillsSourcesSignature
     }
-    const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
-    await mcp.sync(nextMcp)
-    if (lifetime.signal.aborted) return
+    if (ownsMcp) {
+      const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
+      await mcp.sync(nextMcp)
+      if (lifetime.signal.aborted) return
+    }
     emitMcpCatalogIfChanged()
     if (skillsSourcesChanged && chain !== undefined) {
       const catalog = await skillCatalogOf()
@@ -696,14 +721,9 @@ export function assemble(options: AssembleOptions): Assembly {
   }
 
   const listMcp = async (note?: string): Promise<void> => {
+    mcp.refreshIfStale()
     if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
     sink.emit(stampTransient('mcp.catalog', mcpCatalogOf(note)))
-  }
-
-  const reconnectMcp = async (server: string): Promise<string> => {
-    const connection = await mcp.reconnect(server)
-    if (connection === undefined) return `没有配这一台：「${server}」——配置里 mcp.servers 的条目名才是身份`
-    return connection.state.status === 'available' ? `已重连「${server}」` : `重连没成：「${server}」`
   }
 
   const readRules = async (targets: readonly string[] = []): Promise<RulesLoad> => (await (chain?.roleRules ?? projectRules).load(targets))
@@ -737,6 +757,7 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     onInput: (input) => {
       modelDomain.source.sync()
+      mcp.refreshIfStale()
       if (input.local !== true && input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
         return (async () => {
           const materialized = await materializeInputImages(input, recordsStore.blobs)
@@ -774,7 +795,6 @@ export function assemble(options: AssembleOptions): Assembly {
     onPathIdentify: (path, external) => identifyPath(path, external),
     onImageExport: (blob, name, mime, session) => conversation.exportImage(blob, name, mime, session),
     onMcpList: () => listMcp(),
-    onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
     onGitRefresh: () => emitGitStateForConnection(true),
     onWorktreeList: async (requestId) => {
       const primaryRoot = workspace.defaultRoot()
@@ -867,7 +887,6 @@ export function assemble(options: AssembleOptions): Assembly {
 
   return {
     refreshSettings,
-    reconnectMcp,
     compact: (session, request, signal, started) => {
       const target = chains.get(session)
       if (target === undefined) return Promise.resolve({ requestId: request.requestId, state: 'failed', reason: '目标会话未装配，未执行压缩' })
@@ -941,6 +960,7 @@ export function assemble(options: AssembleOptions): Assembly {
       )
     },
     mcpServers,
+    emitMcpCatalogIfChanged,
     ready: async () => {
       await modelInfo.warmup()
       const models = modelDomain.modelsOf()
@@ -968,7 +988,7 @@ export function assemble(options: AssembleOptions): Assembly {
         reap(),
         hub.shutdown(),
         ...Array.from(chains.values(), value => value.service.shutdown().finally(() => value.close())),
-        mcp.shutdown(),
+        ...(ownsMcp ? [mcp.shutdown()] : []),
       ])
       if (options.network === undefined) await network.close()
       const failures = results.filter((one): one is PromiseRejectedResult => one.status === 'rejected')

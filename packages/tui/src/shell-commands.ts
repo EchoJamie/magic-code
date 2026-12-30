@@ -29,7 +29,6 @@ export const HELP_LINES: readonly string[] = [
   '  /model manage               管理连接与档位',
   '  /model refresh [连接]       刷新模型列表',
   '  /mcp [服务器]               查看服务器详情',
-  '  /mcp reconnect <服务器>     重连服务器',
   '  /target [节点] [路径]       切换工作节点与工作区（/target local 返回本机）',
   '快捷键：',
   '  Enter                发送',
@@ -380,18 +379,6 @@ export function createSlashRouter(host: SlashHost): (
     }
 
     if (word === '/mcp') {
-      // ⚠️ 按**完整命令词**认（`reconnect` / `reconnect <名字>`）：服务器名可以长成
-      // `reconnect-db` 那样，`startsWith('reconnect')` 会把 `/mcp reconnect-db` 误当重连指令
-      if (arg === 'reconnect' || arg.startsWith('reconnect ')) {
-        const who = arg.slice('reconnect'.length).trim()
-        if (who === '') return only({ ...cleared, toast: { message: '要重连哪一台？/mcp reconnect <名字>', tone: 'warn' as const } })
-
-          host.models.cancelOpen()
-        host.setWaiting('mcp')
-        host.setMcpServer(who)
-        return only({ ...cleared, loading: { command: '/mcp', label: `Reconnecting ${who}…` } }, { type: 'mcp.reconnect', server: who })
-      }
-
       host.models.cancelOpen()
       host.setWaiting('mcp')
       host.setMcpServer(arg)

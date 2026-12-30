@@ -131,7 +131,6 @@ exports[`场景 11 · \`/help\`（纯输出型） 输出进记录区（dim 块�
     /model manage               管理连接与档位
     /model refresh [连接]       刷新模型列表
     /mcp [服务器]               查看服务器详情
-    /mcp reconnect <服务器>     重连服务器
     /target [节点] [路径]       切换工作节点与工作区（/target local 返回本机）
   快捷键：
     Enter                发送

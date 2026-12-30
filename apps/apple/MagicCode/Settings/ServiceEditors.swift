@@ -12,7 +12,7 @@ struct ToolPreferences: View {
     private var config: JSONValue { .object(snapshot.configuration) }
     private var servers: JSONValue { config["mcp"]["servers"] }
     private var canInspect: Bool {
-        form.store.connected && (form.store.isRemote ? form.nodeID == form.store.identity?.nodeId : form.nodeID == nil)
+        form.store.connected && (form.store.isRemote ? (form.nodeID != nil && form.nodeID == form.store.identity?.nodeId) : form.nodeID == nil)
     }
 
     var body: some View {
@@ -44,38 +44,55 @@ struct ToolPreferences: View {
         }
         if canInspect {
             SettingGroup {
-                SettingRow(lang("当前 MCP 连接", "Live MCP Connections"), runtimeProblem ?? runtime?.note) {
-                    Button(lang("刷新", "Refresh")) { Task { await readRuntime() } }
+                SettingRow(lang("当前 MCP 状态", "MCP Runtime Status"), runtimeProblem ?? runtime?.note) {
+                    Text(lang("由 Engine 自动管理", "Managed by Engine"))
+                        .foregroundStyle(.secondary)
                 }
-                ForEach(runtime?.mcp ?? [], id: \.session) { work in
-                    ForEach(work.servers, id: \.self) { server in
-                        let name = server["server"].textValue
-                        let status = server["state"]["status"].textValue
-                        SettingRow("\(name) · \(work.session.prefix(8)) · \(status)", server["state"]["reason"].textValue) {
-                            Text("\(server["tools"].items.count) \(lang("个工具", "tools"))")
-                            if let gen = work.gen, let runtime {
-                                Button(lang("重连", "Reconnect")) {
-                                    let request = CompanionRequestNativeRuntimeReconnect(request: UUID().uuidString,
-                                        serviceInstance: runtime.serviceInstance, session: work.session, gen: gen, name: name)
-                                    Task { await readRuntime(.nativeRuntimeReconnect(request)) }
-                                }
-                            }
+                ForEach(runtime?.mcp ?? [], id: \.server) { row in
+                    SettingRow("\(row.server) · \(row.transport.rawValue) · \(mcpStateLabel(row.state))", mcpRowDetail(row)) {
+                        if case .available = row.state {
+                            Text("\(row.tools.count) \(lang("个工具", "tools"))")
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
-            .task(id: snapshot.stamp) { await readRuntime() }
+            .task(id: "\(snapshot.stamp ?? "")|\(form.store.identity?.serviceInstance ?? "")|\(form.store.projection?.mcpRevision ?? -1)|\(form.refreshRevision)") { await readRuntime() }
         }
     }
 
-    private func readRuntime(_ request: CompanionRequest = .nativeRuntimeRead(.init(request: UUID().uuidString))) async {
-        runtimeProblem = nil
+    private func mcpStateLabel(_ state: McpCatalogRowState) -> String {
+        switch state {
+        case .idle: lang("未连接", "Idle")
+        case .connecting: lang("连接中", "Connecting")
+        case .available: lang("可用", "Available")
+        case .unavailable: lang("不可用", "Unavailable")
+        }
+    }
+
+    private func mcpRowDetail(_ row: McpCatalogRow) -> String? {
+        var parts: [String] = []
+        if case .unavailable(let payload) = row.state, !payload.reason.isEmpty {
+            parts.append(payload.reason)
+        }
+        for rejected in row.rejected {
+            parts.append(lang("未采用「\(rejected.tool)」：\(rejected.reason)", "Rejected \"\(rejected.tool)\": \(rejected.reason)"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
+
+    private func readRuntime() async {
         do {
+            let request: CompanionRequest = .nativeRuntimeRead(.init(request: UUID().uuidString))
             if case .nativeRuntimeResult(let response) = try await form.store.call(request) {
+                guard !Task.isCancelled else { return }
                 runtimeProblem = response.error
                 runtime = response.error == nil ? response : nil
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             runtime = nil
             runtimeProblem = error.localizedDescription
         }

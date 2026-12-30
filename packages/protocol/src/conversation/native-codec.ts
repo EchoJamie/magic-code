@@ -117,9 +117,20 @@ function work(v: unknown): boolean {
     v.workGraph === undefined && v.pendingDeliveries === undefined
 }
 function projection(v: unknown): boolean {
-  return object(v) && string(v.serviceInstance) && integer(v.revision) && boolean(v.accepting) &&
+  return object(v) && string(v.serviceInstance) && integer(v.revision) && optional(v.mcpRevision, integer) && boolean(v.accepting) &&
     Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.error, string) && c.preferencesStamp === undefined) &&
     optional(v.evidencePaths, strings) && optional(v.cluster, isClusterProjection)
+}
+
+function mcpState(v: unknown): boolean {
+  if (!object(v)) return false
+  if (v.status === 'idle' || v.status === 'connecting' || v.status === 'available') return true
+  return v.status === 'unavailable' && string(v.reason)
+}
+function mcpCatalogRow(v: unknown): boolean {
+  return object(v) && string(v.server) && (v.transport === 'stdio' || v.transport === 'http') &&
+    mcpState(v.state) && strings(v.tools) &&
+    Array.isArray(v.rejected) && v.rejected.every(r => object(r) && string(r.tool) && string(r.reason))
 }
 
 /** 与 Swift 共享 JSON corpus；缺字段、类型不符与未知变体直接拒绝。 */
@@ -155,8 +166,7 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
       break
     case 'hello': valid = value.role === 'observer' && integer(value.protocol) && string(value.version) && string(value.source) && string(value.base); break
     case 'native.runtime.read': valid = string(value.request); break
-    case 'native.runtime.reconnect': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen) && string(value.name); break
-    case 'native.runtime.result': valid = string(value.request) && string(value.serviceInstance) && optional(value.mcp, Array.isArray) && optional(value.canChangeData, boolean) && optional(value.error, string) && optional(value.note, string); break
+    case 'native.runtime.result': valid = string(value.request) && string(value.serviceInstance) && optional(value.mcp, v => Array.isArray(v) && v.every(mcpCatalogRow)) && optional(value.canChangeData, boolean) && optional(value.error, string) && optional(value.note, string); break
     case 'native.sessions': valid = string(value.request) && optional(value.nodeId, isClusterNodeId) && optional(value.archived, boolean) && optional(value.workspace,strings) && optional(value.search,string); break
     case 'native.memory': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.offset, background) && optional(value.path, string) && optional(value.limit, background) && optional(value.cursor, string); break
     case 'native.memory.source': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && object(value.source) && string(value.source.session) && background(value.source.entry) && optional(value.source.part, v => Number.isSafeInteger(v) && (v as number) >= -1) && optional(value.source.offset, background) && optional(value.path, string) && optional(value.inputRef, string) && optional(value.limit, background); break

@@ -1,7 +1,6 @@
 import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin, WorkspaceCandidate } from '../shared/cluster.ts'
 import type { ModelChoice } from '../shared/model.ts'
 import type { Diagnostics, DiagnosticsChange } from '../shared/diagnostics.ts'
-import type { McpCatalogRow } from '../conversation/events.ts'
 import type { AgentModelConfig } from '../conversation/work-coordination.ts'
 import type { CollaborationReply, CollaborationRequest } from '../conversation/work-coordination-control.ts'
 import type { NativeRequest, NativeResponse, ServiceIdentity } from '../conversation/native.ts'
@@ -21,14 +20,10 @@ import type {
 } from '../index.ts'
 
 /**
- * **一台外部服务器的预检读数**——**探针的结论，不是工具连接的状态**。
+ * 一台外部服务器的只读状态摘要。
  *
- * 两件事都叫「连 MCP」，但目的、生命周期、归属都不同（设计 · MCP 接入）：
- * 探针答的是「**此刻**配的东西通不通」、归**本机服务（管理者）**、连接 → 报状态 → **断开**；
- * 工具连接答的是「这一轮要用哪些工具」、归**执行者**、随会话存续。
- *
- * 故这一份上线路的只有**读数**：没有工具表、没有凭据、没有连接。执行者那一轮照旧
- * 自己连一次——「预检通过」不是那一次的免死金牌。
+ * Engine 主进程统一托管全部已配置连接并维护当下状态，此摘要仅携带展示与排障所需字段，
+ * 不包含工具参数模式、凭据或传输实例。
  */
 export type McpProbeRow = {
   readonly server: string
@@ -71,10 +66,7 @@ export type ClientToManager =
        */
       readonly reattach?: boolean
       readonly session?: string
-      /**
-       * **连接的环境**（三期）——执行者预热件在 hello 那一刻就发车，环境必须此时就位
-       * （PATH 里的本机工具、代理变量都在这里）。缺省 ＝ 管理者补进程环境。
-       */
+      /** 连接环境：执行者预热件在 hello 那一刻就发车，环境必须此时就位。 */
       readonly environment?: Readonly<Record<string, string>>
       /**
        * **开局的换模型请求**（`--model`）。
@@ -163,13 +155,7 @@ export type ManagerToClient =
       readonly conn: number
       /** 数据目录的规范形（管理者就是按它认的自己这一摊）。 */
       readonly base: string
-      /**
-       * **这一摊的外部工具预检读数**——管理者启动时那一趟探针的结论。
-       *
-       * 窗口据它落开屏那一句（「外部工具服务器「broken」连不上：<缘由>」）。它是**服务
-       * 状态**的一部分：接上管理者就读得到，与有没有会话、有没有执行者无关
-       * ——「空白启动页只有客户端」那条因此不受影响。
-       */
+      /** Engine 托管的外部工具只读状态摘要（与是否有活跃会话或执行者无关）。 */
       readonly mcp: readonly McpProbeRow[]
       /** **这一摊的投影修订**（单调递增可跳号）——runs 推送与之同源，TUI 按它判新旧。 */
       readonly revision: number
@@ -277,7 +263,7 @@ export type ExecutorToManager =
   | { readonly t: 'compact.started'; readonly requestId: string }
   | { readonly t: 'compact.result'; readonly requestId: string; readonly state: import('../conversation/control.ts').CompactState }
   | { readonly t: 'memory.tidy.result'; readonly requestId: string; readonly state: import('../conversation/events.ts').EventDataOf['memory.tidy.state'] }
-  | { readonly t: 'settings.synced'; readonly request: string; readonly note?: string; readonly error?: string; readonly mcp: readonly McpCatalogRow[] }
+  | { readonly t: 'settings.synced'; readonly request: string; readonly note?: string; readonly error?: string }
   | { readonly t: 'collaboration.request'; readonly requestId: string; readonly request: CollaborationRequest }
   | { readonly t: 'collaboration.changed' }
   | { readonly t: 'collaboration.configured'; readonly requestId: string; readonly result: { readonly ok: true } | { readonly ok: false; readonly reason: string } }
@@ -362,6 +348,21 @@ export type ExecutorToManager =
   | { readonly t: 'schedule.request'; readonly requestId: string; readonly request: ScheduleExecutorRequest }
   /** 旁路只读快问状态与流式增量（Manager 按 forkId 定向回传给发起连接）。 */
   | { readonly t: 'btw.state'; readonly payload: import('../conversation/events.ts').EventDataOf['btw.state'] }
+  /** 代理调用 Engine 主进程托管的 MCP 工具。 */
+  | {
+      readonly t: 'mcp.call'
+      readonly requestId: string
+      readonly server: string
+      /** 代理调用发起时的服务器配置代次，供 Manager 拦截热替换窗口内的旧闭包调用。 */
+      readonly generation?: number
+      readonly tool: string
+      readonly args: Readonly<Record<string, unknown>>
+      readonly timeoutMs?: number
+    }
+  /** 取消在途 MCP 代理调用。 */
+  | { readonly t: 'mcp.cancel'; readonly requestId: string }
+  /** 请求 Engine 主进程回发最新 MCP 快照并按需触发非阻塞保鲜。 */
+  | { readonly t: 'mcp.refresh' }
 
 /** 管理者 → 执行者。 */
 export type ManagerToExecutor =
@@ -375,13 +376,15 @@ export type ManagerToExecutor =
   | { readonly t: 'goal.pause'; readonly request: Record<string, never> }
   | { readonly t: 'goal.resume'; readonly request: Record<string, never> }
   | { readonly t: 'goal.stop'; readonly request: Record<string, never> }
-  | { readonly t: 'settings.inspect'; readonly request: string }
   | { readonly t: 'diagnostics.sync'; readonly request: string; readonly value: Diagnostics }
   | { readonly t: 'settings.sync'; readonly request: string }
-  | { readonly t: 'settings.reconnect'; readonly request: string; readonly server: string }
   | { readonly t: 'collaboration.reply'; readonly requestId: string; readonly reply: CollaborationReply }
   | { readonly t: 'worktree.reply'; readonly requestId: string; readonly reply: import('../worktree/types.ts').WorktreeOperationReply }
   | { readonly t: 'schedule.reply'; readonly requestId: string; readonly reply: ScheduleExecutorReply }
+  /** Engine 主进程推送的 MCP 服务器完整快照（绕过 ready 门直接送达）。 */
+  | { readonly t: 'mcp.sync'; readonly servers: readonly import('../shared/mcp.ts').McpServerSnapshot[]; readonly ready: boolean }
+  /** Engine 主进程回传的 MCP 代理调用结果（绕过 ready 门直接送达）。 */
+  | { readonly t: 'mcp.result'; readonly requestId: string; readonly outcome: import('../shared/mcp.ts').McpCallOutcome }
   | { readonly t: 'collaboration.wake' }
   | { readonly t: 'collaboration.configure'; readonly requestId: string; readonly model: AgentModelConfig }
   /** 引擎已受理 inputs 队列的消费唤醒信号（正文留在账本）。 */

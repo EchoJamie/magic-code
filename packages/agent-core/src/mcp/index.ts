@@ -24,7 +24,7 @@
  *
  * ① `createMcpServers`（编排：按配置分派传输 · 起手 · 等落定 · 释放）· ② `McpServers` 形态 ·
  * ③ 两条实现级常量（连接 / 调用上限——装配可覆盖，用例不必真等两分钟）·
- * ④ 两条连接实现（用例与探针直接用得上）。
+ * ④ 两条连接实现（用例直接用得上）。
  *
  * **不出去的**：SDK 的类型与实例 · 传输细节 · 编解码 · 装配与工具域的接线
  * （工具定义在 `@magic/coding 工具层` 的 `defineMcpTools` 里合成——本包只管「连接」这一件事）。
@@ -33,7 +33,15 @@
 import type { McpServerConfig } from '@magic/protocol'
 import type { McpConnection, ProcessLedger } from '../ports.ts'
 import { isHttpConfig } from '@magic/protocol'
-import { MCP_CALL_TIMEOUT_MS, MCP_CONNECT_TIMEOUT_MS, type Connection } from './connection.ts'
+import {
+  MCP_BACKOFF_BASE_MS,
+  MCP_BACKOFF_MAX_MS,
+  MCP_CALL_TIMEOUT_MS,
+  MCP_CATALOG_TTL_MS,
+  MCP_CONNECT_TIMEOUT_MS,
+  MCP_IDLE_TIMEOUT_MS,
+  type Connection,
+} from './connection.ts'
 import { createHttpConnection } from './http.ts'
 import { createStdioConnection } from './stdio.ts'
 
@@ -41,8 +49,7 @@ import { createStdioConnection } from './stdio.ts'
  * 一束连接——**生命周期的那三件**（起手 / 等落定 / 释放）。
  *
  * 「应用层管理连接生命周期」落在这一处：装配造它、等它、收它；工具域只看见
- * `connections` 里那几条端口。**查询与管理**（`/mcp` 那一屏、显式重连）也接在这一束上
- * ——状态在每条连接的 `state` 里、重连是它自己的 `reconnect()`，不必另造一本账。
+ * `connections` 里那几条端口。查询（`/mcp`）也接在这一束上——状态在每条连接的 `state` 里，不必另造一本账。
  */
 export type McpServers = {
   /** 按配置顺序（键序）——**身份就是这里的顺序与名字**。 */
@@ -54,13 +61,8 @@ export type McpServers = {
    * 失败的那几条落成 `unavailable`（报缘由，**不拖垮内置工具**）。
    */
   ready(): Promise<void>
-  /**
-   * 显式重连一台（`/mcp reconnect <服务器>`）——**放掉旧的、重走一趟起手与发现**。
-   *
-   * 交回**那一条连接**（`undefined` ＝ 没有这一台）——调用方读它的 `state` 给回执：
-   * 「找到了这一台」不等于「连上了」（要认证的对端照样落成不可用）。
-   */
-  reconnect(server: string): Promise<McpConnection | undefined>
+  /** 非阻塞按需保鲜所有连接（离线退避到期自动重连、活跃且超 TTL 异步刷新目录）。 */
+  refreshIfStale(): void
   /**
    * 按最新 `mcp.servers` 增量同步：
    * - 新增条目立即连接与发现；
@@ -88,12 +90,26 @@ export type McpServersOptions = {
   readonly connectTimeoutMs?: number
   /** 一次调用的上限（毫秒）——缺省 `MCP_CALL_TIMEOUT_MS`。 */
   readonly callTimeoutMs?: number
+  /** 空闲回收阈值（毫秒）。 */
+  readonly idleTimeoutMs?: number
+  /** 工具目录鲜度 TTL（毫秒）。 */
+  readonly catalogTtlMs?: number
+  /** 可恢复失败退避基数（毫秒）。 */
+  readonly backoffBaseMs?: number
+  /** 可恢复失败退避上限（毫秒）。 */
+  readonly backoffMaxMs?: number
+  /** 时钟源（测试可注入）。 */
+  readonly now?: () => number
+  /** 连接表、状态或工具目录实质变化时回调。 */
+  readonly onChange?: () => void
+  /** 每当真正创建一条新的底层连接实例（初始起手或同步替换）时触发，便于上层绑定应用代次。 */
+  readonly onConnectionCreated?: (connection: McpConnection, config: McpServerConfig) => void
   /**
    * **归属账**——stdIO 那几条连接起来的进程组记它一笔。
    *
    * 由装配造一本、**两处共用**（沙箱的每一条命令与这里的每一条服务器）：会话跑起来之后
    * 「哪些进程是我们的」只该有一本账（见契约 `ProcessLedger`）。HTTP 那几条没有本机进程，
-   * 自然不记；**预检那条路不给**（那是服务启动时的一趟探针，不归任何 Run）。
+   * 自然不记；Engine 主进程全局托管或单测场景可不传。
    */
   readonly ledger?: ProcessLedger | undefined
 }
@@ -165,9 +181,15 @@ export function createMcpServers(options: McpServersOptions): McpServers {
       server,
       ...(options.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: options.connectTimeoutMs }),
       ...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
+      ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+      ...(options.catalogTtlMs === undefined ? {} : { catalogTtlMs: options.catalogTtlMs }),
+      ...(options.backoffBaseMs === undefined ? {} : { backoffBaseMs: options.backoffBaseMs }),
+      ...(options.backoffMaxMs === undefined ? {} : { backoffMaxMs: options.backoffMaxMs }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.onChange === undefined ? {} : { onChange: notifyChange }),
     }
 
-    return isHttpConfig(config)
+    const conn = isHttpConfig(config)
       ? createHttpConnection({ ...shared, config, fetch: options.fetch, signal: options.signal })
       : createStdioConnection({
           ...shared,
@@ -176,6 +198,8 @@ export function createMcpServers(options: McpServersOptions): McpServers {
           environment: options.environment, cwd: options.cwd, signal: options.signal,
           ...(options.ledger === undefined ? {} : { ledger: options.ledger }),
         })
+    options.onConnectionCreated?.(conn, config)
+    return conn
   }
 
   const entries = new Map<string, ServerEntry>()
@@ -183,8 +207,14 @@ export function createMcpServers(options: McpServersOptions): McpServers {
   const activeStarts = new Map<string, { readonly entry: ServerEntry; readonly promise: Promise<void> }>()
   const superseded = new WeakSet<Connection>()
   let closed = false
+  let syncing = false
   let desiredTarget: readonly ServerTarget[] | undefined
   let syncFlight: Promise<void> | undefined
+
+  const notifyChange = (): void => {
+    if (closed || syncing) return
+    options.onChange?.()
+  }
 
   const initialOrder: string[] = []
   for (const [server, rawConfig] of Object.entries(options.servers)) {
@@ -296,6 +326,7 @@ export function createMcpServers(options: McpServersOptions): McpServers {
   }
 
   async function drainSync(): Promise<void> {
+    syncing = true
     try {
       while (!closed && desiredTarget !== undefined) {
         const target = desiredTarget
@@ -303,7 +334,9 @@ export function createMcpServers(options: McpServersOptions): McpServers {
         await applyTarget(target)
       }
     } finally {
+      syncing = false
       syncFlight = undefined
+      if (!closed) options.onChange?.()
     }
   }
 
@@ -314,12 +347,10 @@ export function createMcpServers(options: McpServersOptions): McpServers {
     ready: async () => {
       await Promise.all(starting)
     },
-    reconnect: async (server) => {
-      const found = entries.get(server)?.connection
-      if (found === undefined) return undefined
-
-      await found.reconnect()
-      return found
+    refreshIfStale: () => {
+      for (const entry of entries.values()) {
+        entry.connection.refreshIfStale()
+      }
     },
     sync: async (nextServers) => {
       if (closed) return
@@ -370,7 +401,15 @@ export function createMcpServers(options: McpServersOptions): McpServers {
   }
 }
 
-export { MCP_CALL_TIMEOUT_MS, MCP_CONNECT_TIMEOUT_MS }
+export {
+  MCP_BACKOFF_BASE_MS,
+  MCP_BACKOFF_MAX_MS,
+  MCP_CALL_TIMEOUT_MS,
+  MCP_CATALOG_TTL_MS,
+  MCP_CONNECT_TIMEOUT_MS,
+  MCP_IDLE_TIMEOUT_MS,
+}
+export { compileMcpTool, reconcileMcpTools } from './connection.ts'
 export { createHttpConnection } from './http.ts'
 export { createStdioConnection } from './stdio.ts'
 export type { HttpConnection, HttpConnectionOptions } from './http.ts'

@@ -128,10 +128,8 @@ test('ready 前 settings/diagnostics 请求按执行者排队，ready 后按序�
   const second = fakeExecutor(false)
   const control = createExecutorControl(() => {})
 
-  const diag = control.settings(first.executor, undefined, false, { debugMode: true, logLevel: 'debug' })
-  const inspect = control.settings(first.executor, undefined, true)
+  const diag = control.settings(first.executor, { debugMode: true, logLevel: 'debug' })
   const sync = control.settings(first.executor)
-  const reconnect = control.settings(first.executor, 'srv-a')
   const secondSync = control.settings(second.executor)
 
   expect(first.sent).toHaveLength(0)
@@ -145,21 +143,17 @@ test('ready 前 settings/diagnostics 请求按执行者排队，ready 后按序�
   control.ready(first.executor)
   expect(first.sent.map(m => m.t)).toEqual([
     'diagnostics.sync',
-    'settings.inspect',
     'settings.sync',
-    'settings.reconnect',
   ])
   for (const msg of first.sent) {
     const req = (msg as { readonly request: string }).request
-    control.synced(first.executor, { t: 'settings.synced', request: req, note: `ok:${msg.t}`, mcp: [] })
+    control.synced(first.executor, { t: 'settings.synced', request: req, note: `ok:${msg.t}` })
   }
   await expect(diag).resolves.toBe('ok:diagnostics.sync')
-  await expect(inspect).resolves.toBe('ok:settings.inspect')
   await expect(sync).resolves.toBe('ok:settings.sync')
-  await expect(reconnect).resolves.toBe('ok:settings.reconnect')
 
   const third = fakeExecutor(false)
-  const pendingThird = control.settings(third.executor, undefined, false, { debugMode: false, logLevel: 'info' })
+  const pendingThird = control.settings(third.executor, { debugMode: false, logLevel: 'info' })
   control.exited(third.executor)
   await expect(pendingThird).rejects.toThrow('设置受理未确认')
 })
@@ -212,7 +206,7 @@ test('未就绪排队的 settings/diagnostics 请求不提前启动超时计时�
     const { executor, sent } = fakeExecutor(false)
     const control = createExecutorControl(() => {})
 
-    const diag = control.settings(executor, undefined, false, { debugMode: true, logLevel: 'debug' })
+    const diag = control.settings(executor, { debugMode: true, logLevel: 'debug' })
     const sync = control.settings(executor)
     // ready 之前仅排队，未发帧也不起超时表（防止慢 MCP 启动期 diagnostics 5s 超时提前爆掉）
     expect(sent).toHaveLength(0)
@@ -226,7 +220,7 @@ test('未就绪排队的 settings/diagnostics 请求不提前启动超时计时�
 
     for (const msg of sent) {
       const req = (msg as { readonly request: string }).request
-      control.synced(executor, { t: 'settings.synced', request: req, note: `ack:${msg.t}`, mcp: [] })
+      control.synced(executor, { t: 'settings.synced', request: req, note: `ack:${msg.t}` })
     }
     await expect(diag).resolves.toBe('ack:diagnostics.sync')
     await expect(sync).resolves.toBe('ack:settings.sync')

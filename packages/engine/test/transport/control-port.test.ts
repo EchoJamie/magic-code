@@ -132,9 +132,6 @@ export function commandSubjectOf(command: Command): string {
     case 'mcp.list':
       // 外部服务器读侧——无参：问的就是「配了哪些、各是什么状态」
       return '列外部服务器'
-    case 'mcp.reconnect':
-      // 显式重连——真的重走一趟起手与发现（不重放业务调用）
-      return `重连外部服务器：${command.server}`
     case 'model.refresh':
       // 显式刷新——绕开有效期，明确要求现在就取一趟
       return `刷新模型信息：${command.provider ?? '（当前那条）'}`
@@ -237,7 +234,6 @@ export function hubFaceRealizesPort(): void {
     onPathIdentify: () => undefined,
     onImageExport: () => undefined,
     onMcpList: () => undefined,
-    onMcpReconnect: () => undefined,
     onWebList: () => undefined,
     onWebConfigure: () => undefined,
   })
@@ -275,7 +271,6 @@ export function routesAreContractShape(): void {
     onPathIdentify: () => undefined,
     onImageExport: () => undefined,
     onMcpList: () => undefined,
-    onMcpReconnect: () => undefined,
     onWebList: () => undefined,
     onWebConfigure: () => undefined,
   }
@@ -316,7 +311,6 @@ function routesWith(overrides: Partial<ControlRoutes>): ControlRoutes {
     onPathIdentify: () => undefined,
     onImageExport: () => undefined,
     onMcpList: () => undefined,
-    onMcpReconnect: () => undefined,
     onWebList: () => undefined,
     onWebConfigure: () => undefined,
     ...overrides,

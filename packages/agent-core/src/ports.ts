@@ -192,7 +192,6 @@ export interface McpConnection {
     opts?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ): Promise<McpCallOutcome>
   close(): Promise<void>
-  reconnect(): Promise<void>
 }
 
 export type ProcessHandle = {

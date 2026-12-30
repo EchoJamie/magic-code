@@ -251,7 +251,7 @@ export function createControllableLauncher(opts?: {
           return
         }
         if (msg.t === 'diagnostics.sync' || msg.t === 'settings.sync') {
-          executorLink.send({ t: 'settings.synced', request: msg.request, mcp: [] })
+          executorLink.send({ t: 'settings.synced', request: msg.request })
           return
         }
         if (msg.t === 'cmd') {

@@ -24,7 +24,6 @@ export type NativeRemoteRouter = {
   delivered(nodeId: ClusterNodeId, receiver: string, ids: readonly string[]): Promise<void>
   answerQuestion(nodeId: ClusterNodeId, answer: QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   toggleGoal(nodeId: ClusterNodeId, input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  runtimeReconnect?(nodeId: ClusterNodeId, input: { readonly session: string; readonly gen: number; readonly name: string }): Promise<{ readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly note?: string; readonly error?: string }>
 }
 
 export async function readNativeMemory(
@@ -103,11 +102,12 @@ export type NativeServerOptions = {
   readonly sessions: (query: Extract<NativeRequest, { t: 'native.sessions' }>) => ReturnType<NativeRemoteRouter['sessions']>
   readonly manage: (item: SessionManagement) => SessionManagementResult
   readonly configuration?: () => NativeProjection['configuration']
+  readonly mcpRevision?: () => number
   /** 证据目录路径列表（仅路径不含正文）——设置页「复制路径/Finder 打开」的取材。 */
   readonly evidencePaths?: () => readonly string[]
   readonly engineStop?: (request: string, idleOnly: boolean) => Promise<void>
   readonly stop: (session: string, gen: number, report: (phase: StopPhase, note?: string) => void) => void
-  readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>>; reconnect(session: string, gen: number, name: string): Promise<string> }
+  readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>> }
   readonly answerQuestion?: (answer: QuestionAnswer) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly cluster?: () => ClusterProjection
@@ -128,7 +128,7 @@ export function createNativeServer(options: NativeServerOptions) {
   let clusterDirty = false
   let closed = false
   let snapshots: Promise<unknown> = Promise.resolve()
-  const runtimeRequests = new Map<Link, Map<string, { signature: string; result: Promise<NativeResponse> }>>()
+  const runtimeRequests = new Map<Link, Map<string, Promise<NativeResponse>>>()
   const engineStops = new Map<string, { signature: string; result: Promise<NativeResponse> }>()
   const stops = new Map<string, {
     readonly session: string; readonly gen: number; readonly service: string; readonly nodeId?: ClusterNodeId; readonly targetServiceInstance?: string; readonly links: Set<Link>
@@ -143,6 +143,7 @@ export function createNativeServer(options: NativeServerOptions) {
       works: await readWorks(),
       scheduleSummary: options.scheduleSummary?.(scope),
       ...(options.configuration ? { configuration: options.configuration() } : {}),
+      ...(options.mcpRevision ? { mcpRevision: options.mcpRevision() } : {}),
       ...(options.evidencePaths ? { evidencePaths: options.evidencePaths() } : {}),
       ...(scope === 'all' && options.cluster ? { cluster: options.cluster() } : {}),
     }
@@ -284,42 +285,30 @@ export function createNativeServer(options: NativeServerOptions) {
           void result.finally(() => { engineStops.delete(message.request) })
           break
         }
-        case 'native.runtime.read': case 'native.runtime.reconnect': {
+        case 'native.runtime.read': {
           const target = { t: 'native.runtime.result' as const, request: message.request, serviceInstance: options.identity.serviceInstance }
           const failure = (error: string): NativeResponse => ({ ...target, error })
-          if (closed || !options.accepting() || (message.t === 'native.runtime.reconnect' && message.serviceInstance !== options.identity.serviceInstance)) {
+          if (closed || !options.accepting()) {
             link.send(failure('Engine 已重启或正在停止，请刷新状态')); break
           }
-          const owned = runtimeRequests.get(link) ?? new Map<string, { signature: string; result: Promise<NativeResponse> }>()
+          const owned = runtimeRequests.get(link) ?? new Map<string, Promise<NativeResponse>>()
           runtimeRequests.set(link, owned)
-          const signature = JSON.stringify(message)
           const previous = owned.get(message.request)
           if (previous !== undefined) {
-            if (previous.signature !== signature) link.send(failure('请求标识已用于另一动作'))
-            else void previous.result.then(result => { if (!link.closed) link.send(result) })
+            void previous.then(result => { if (!link.closed) link.send(result) })
             break
           }
           const result = (async (): Promise<NativeResponse> => {
             try {
-              if (message.t === 'native.runtime.reconnect' && isRemoteNode(message.nodeId)) {
-                if (!options.remote?.runtimeReconnect) return failure('当前服务不支持跨节点重连')
-                const remote = await options.remote.runtimeReconnect(message.nodeId, {
-                  session: message.session,
-                  gen: message.gen,
-                  name: message.name,
-                })
-                return { ...target, ...remote }
-              }
               if (!options.runtime) return failure('运行状态不可用')
-              const note = message.t === 'native.runtime.reconnect' ? await options.runtime.reconnect(message.session, message.gen, message.name) : undefined
-              return { ...target, ...await options.runtime.read(), ...(note === undefined ? {} : { note }) }
+              return { ...target, ...await options.runtime.read() }
             } catch (error) { return failure(error instanceof Error ? error.message : String(error)) }
           })()
-          owned.set(message.request, { signature, result })
+          owned.set(message.request, result)
           void result.then(response => { if (!link.closed) link.send(response) })
           // 落定即摘除：去重只服务在途窗口，避免长驻连接下按请求数无界增长。
           void result.finally(() => {
-            if (owned.get(message.request)?.result === result) {
+            if (owned.get(message.request) === result) {
               owned.delete(message.request)
               if (owned.size === 0 && runtimeRequests.get(link) === owned) runtimeRequests.delete(link)
             }

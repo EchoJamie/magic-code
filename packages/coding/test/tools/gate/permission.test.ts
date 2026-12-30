@@ -273,7 +273,6 @@ describe('工具规格与真实闸门一致性', () => {
           rejected: [],
           call: async () => ({ kind: 'result', ok: true, parts: [{ kind: 'text', text: 'ok' }] }),
           close: async () => {},
-          reconnect: async () => {},
         }),
         ...definePlanTools({ readPlan: async () => ({ entry: null, plan: null }), readHistory: async () => ({ entries: [] }) }),
         defineSkillTool({ discover: async () => ({ skills: [], problems: [] }), readMain: async () => ({ ok: false, reason: 'none' }), readReference: async () => ({ ok: false, reason: 'none' }) }),
@@ -345,7 +344,6 @@ describe('工具规格与真实闸门一致性', () => {
           rejected: [],
           call: async (_tool, args) => ({ kind: 'result', ok: true, parts: [{ kind: 'text', text: String(args['text'] ?? '') }] }),
           close: async () => {},
-          reconnect: async () => {},
         }),
       ],
     })

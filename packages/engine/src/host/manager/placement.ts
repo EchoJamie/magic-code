@@ -138,8 +138,7 @@ export function installPlacement(ctx: ManagerContext): void {
         ctx.pushRuns()
       }
     })
-    ctx.syncMcpCatalogFromDisk?.()
-    const spawnMcpVersion = ctx.currentMcpVersion?.()
+    void ctx.mcpHost.syncFromDiskIfChanged()
     let spawned: ExecutorSpawned
     try {
       spawned = options.launch.spawn({
@@ -190,7 +189,7 @@ export function installPlacement(ctx: ManagerContext): void {
     // 只读旁路唤醒绝不占用或污染工作根 `environments.set(root, ...)`，防止空/旁观者环境覆写后续真实写者的环境变量。
     environments.set(wantReadonly ? executionId : (root ?? executionId), network)
     executors.add(executor)
-    ctx.markExecutorMcpVersion?.(executor, spawnMcpVersion)
+    ctx.mcpHost.pushSnapshotTo(executor)
     let failing = false
     const failed = (error: unknown) => {
       if (failing) return
@@ -205,6 +204,7 @@ export function installPlacement(ctx: ManagerContext): void {
       }
     }
     link.onMessage(message => { try { ctx.onExecutorMessage(executor, message) } catch (error) { options.log?.(`[failed] ${String(error)} @${message.t} ${JSON.stringify(message).slice(0, 200)}`); failed(error) } })
+    link.onClose(() => { ctx.mcpHost.cancelExecutorCalls(executor) })
 
     spawned.onExit((reason) => {
       executor.exited = true

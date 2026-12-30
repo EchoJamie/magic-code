@@ -269,6 +269,7 @@ export function installStopping(ctx: ManagerContext): {
         if (extensionError !== undefined) errors.push(extensionError)
       }
       const capture = (error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)) }
+      await ctx.mcpHost.shutdown().catch(capture)
       await Promise.allSettled([...environments.values()].map(network => network.close()))
       await Promise.allSettled([...closingEnvironments])
       environments.clear()

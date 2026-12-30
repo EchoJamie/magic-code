@@ -56,18 +56,6 @@ export function installLifecycle(ctx: ManagerContext): void {
     },
   })
 
-  hooks.onKernelEvent(['mcp.catalog'], {
-    id: 'manager.mcp-catalog',
-    tier: 'builtin',
-    order: -200,
-    run({ input: { executor, event } }) {
-      if (executor.readonlyWake || event.kind !== 'mcp.catalog') return
-      control.observe(executor, event.data.servers)
-      ctx.refreshMcpProjection?.(true)
-      ctx.native.changed()
-    },
-  })
-
   hooks.onKernelEvent(
     ['agent.state', 'message.user', 'turn.start', 'message.assistant', 'error', 'model.error', 'turn.end', 'goal.changed'],
     {
@@ -176,15 +164,6 @@ export function installLifecycle(ctx: ManagerContext): void {
       },
     },
   )
-
-  hooks.register('onExecutorRetired', {
-    id: 'manager.mcp-retire',
-    tier: 'builtin',
-    order: -200,
-    run() {
-      ctx.refreshMcpProjection?.(true)
-    },
-  })
 
   hooks.register('onExecutorRetired', {
     id: 'manager.crash-notice',
@@ -457,12 +436,17 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'settings.synced': {
         diagnosticLog.write(message.error ? 'warn' : 'debug', 'settings.ack', { ...identity, request: message.request, run: String(executor.gen) })
         control.synced(executor, message)
-        if (!executor.readonlyWake) {
-          ctx.refreshMcpProjection?.(true)
-          ctx.native.changed()
-        }
         return
       }
+      case 'mcp.call':
+        ctx.mcpHost.handleExecutorCall(executor, message)
+        return
+      case 'mcp.cancel':
+        ctx.mcpHost.handleExecutorCancel(executor, message.requestId)
+        return
+      case 'mcp.refresh':
+        ctx.mcpHost.handleExecutorRefresh(executor)
+        return
       case 'heartbeat':
         // 保留为无操作以兼容旧执行者协议帧。
         return
@@ -741,6 +725,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       }
     }
     for (const settle of executor.companionInputs?.values() ?? []) settle(reason)
+    ctx.mcpHost.cancelExecutorCalls(executor)
     control.retire(executor, reason)
     ctx.btw?.executorRetired(executor, reason)
 
