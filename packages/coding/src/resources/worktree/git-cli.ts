@@ -56,7 +56,8 @@ const CLEAN_GIT_ENV_KEYS = [
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
 ] as const
 
-function gitEnv(): Record<string, string | undefined> {
+/** 生成隔离宿主 Git 环境变量的干净 env（避免 pre-commit 等宿主环境串扰目标仓库查询）。 */
+export function cleanGitEnv(): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env }
   for (const key of CLEAN_GIT_ENV_KEYS) delete env[key]
   env['GIT_TERMINAL_PROMPT'] = '0'
@@ -68,7 +69,7 @@ export async function runGit(cwd: string, args: readonly string[]): Promise<GitR
     cwd,
     stdout: 'pipe',
     stderr: 'pipe',
-    env: gitEnv(),
+    env: cleanGitEnv(),
   })
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(proc.stdout).text(),
