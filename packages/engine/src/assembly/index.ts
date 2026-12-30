@@ -98,7 +98,14 @@ export type AssembleOptions = {
   readonly magic: MagicHome
 
   readonly mcpTimeouts?:
-    | { readonly connectTimeoutMs?: number; readonly callTimeoutMs?: number }
+    | {
+        readonly connectTimeoutMs?: number
+        readonly callTimeoutMs?: number
+        readonly idleTimeoutMs?: number
+        readonly catalogTtlMs?: number
+        readonly backoffBaseMs?: number
+        readonly backoffMaxMs?: number
+      }
     | undefined
 
   readonly sudoAuth?: SudoValidator | undefined
@@ -202,10 +209,17 @@ export function assemble(options: AssembleOptions): Assembly {
 
   let lastGitKey: string | undefined
   let gitSensitiveTool: ((toolName: string) => boolean) | undefined
+  let emitMcpCatalogRef: (() => void) | undefined
+  let refreshMcpIfStaleRef: (() => void) | undefined
   const execCallIds = new Set<number>()
   const handleAfterEmit = (event: KernelEvent): void => {
     if (event.kind === 'tool.call' && gitSensitiveTool?.(event.data.name) === true) execCallIds.add(event.id)
-    if (event.kind === 'turn.start' || event.kind === 'turn.end') {
+    if (event.kind === 'turn.start') {
+      refreshMcpIfStaleRef?.()
+      emitGitStateRef?.(false)
+      return
+    }
+    if (event.kind === 'turn.end') {
       emitGitStateRef?.(false)
       return
     }
@@ -237,6 +251,9 @@ export function assemble(options: AssembleOptions): Assembly {
       handleHubError(error)
     },
     onAfterEmit: handleAfterEmit,
+    onMcpChange: () => {
+      emitMcpCatalogRef?.()
+    },
   })
   const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, rulesSources, rulesLinkSources, skills, syncSources, materials, recordsStore, hub, sink } = resources
   try {
@@ -647,6 +664,8 @@ export function assemble(options: AssembleOptions): Assembly {
       sink.emit(chain.stamper.stamp('mcp.catalog', mcpCatalog(servers)))
     }
   }
+  emitMcpCatalogRef = emitMcpCatalogIfChanged
+  refreshMcpIfStaleRef = () => mcp.refreshIfStale()
 
   const readLatestConfig = (): LoadedConfig => {
     const stamp = configStampOf(loaded.path)
@@ -677,6 +696,7 @@ export function assemble(options: AssembleOptions): Assembly {
   }
 
   const listMcp = async (note?: string): Promise<void> => {
+    mcp.refreshIfStale()
     if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
     sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
   }
@@ -718,6 +738,7 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     onInput: (input) => {
       modelDomain.source.sync()
+      mcp.refreshIfStale()
       if (input.local !== true && input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
         return (async () => {
           const materialized = await materializeInputImages(input, recordsStore.blobs)

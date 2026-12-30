@@ -116,7 +116,18 @@ function openMcpStage(servers: Readonly<Record<string, unknown>>) {
 
   return {
     root,
-    assemble(options: { turns?: readonly FauxTurn[]; session?: string; mcpTimeouts?: { callTimeoutMs?: number } } = {}): Assembly {
+    assemble(options: {
+      turns?: readonly FauxTurn[]
+      session?: string
+      mcpTimeouts?: {
+        connectTimeoutMs?: number
+        callTimeoutMs?: number
+        idleTimeoutMs?: number
+        catalogTtlMs?: number
+        backoffBaseMs?: number
+        backoffMaxMs?: number
+      }
+    } = {}): Assembly {
       return assemble({
         cwd: workspace,
         magic,
@@ -370,19 +381,20 @@ describe('Streamable HTTP 共存、查询脱敏、显式重连与停机清理', 
       expect(JSON.stringify(shell.events)).not.toContain(sentinel)
 
       const reconEvents: KernelEvent[] = []
+      const notedCatalogs = () => eventsOfKind(reconEvents, 'mcp.catalog').filter((e) => e.data.note !== undefined)
       const off = assembly.shell.subscribe((e) => reconEvents.push(e))
       assembly.shell.send({ type: 'mcp.reconnect', server: 'remote' })
-      await until(() => eventsOfKind(reconEvents, 'mcp.catalog').length >= 1, 'reconnect ok')
-      expect(eventsOfKind(reconEvents, 'mcp.catalog')[0]?.data.note).toContain('已重连')
+      await until(() => notedCatalogs().length >= 1, 'reconnect ok')
+      expect(notedCatalogs()[0]?.data.note).toContain('已重连')
       expect(callsOf(http.log, 'echo')).toHaveLength(1)
 
       assembly.shell.send({ type: 'mcp.reconnect', server: 'locked' })
-      await until(() => eventsOfKind(reconEvents, 'mcp.catalog').length >= 2, 'reconnect failed')
-      expect(eventsOfKind(reconEvents, 'mcp.catalog')[1]?.data.note).toContain('重连没成')
+      await until(() => notedCatalogs().length >= 2, 'reconnect failed')
+      expect(notedCatalogs()[1]?.data.note).toContain('重连没成')
 
       assembly.shell.send({ type: 'mcp.reconnect', server: '没这一台' })
-      await until(() => eventsOfKind(reconEvents, 'mcp.catalog').length >= 3, 'reconnect unknown')
-      expect(eventsOfKind(reconEvents, 'mcp.catalog')[2]?.data.note).toContain('没有配这一台')
+      await until(() => notedCatalogs().length >= 3, 'reconnect unknown')
+      expect(notedCatalogs()[2]?.data.note).toContain('没有配这一台')
       off()
 
       await assembly.shutdown()
@@ -1712,4 +1724,86 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       await manager.waitUntilExit()
     }
   }, 20_000)
+
+  test('Engine 装配层：HTTP 单次断流不锁死后续调用，启动期离线服务上线后自动延迟发现并推送 mcp.catalog', async () => {
+    // 1) 单次 POST SSE drop 发生在模型轮次内 → 当笔回执未知效果，后续 echo 自动恢复并推送目录变化。
+    const http = await serveHttp()
+    const stage1 = openMcpStage({ remote: { url: http.url } })
+    const a1 = stage1.assemble({
+      mcpTimeouts: { backoffBaseMs: 5_000 },
+      turns: [
+        { toolCalls: [{ name: 'mcp__remote__drop', args: {} }] },
+        { toolCalls: [{ name: 'mcp__remote__echo', args: { text: '恢复成功' } }] },
+        { text: '已核对完成' },
+      ],
+    })
+    await a1.ready()
+    const sh1 = attachShell(a1.shell)
+    try {
+      await sh1.submit('验证断流自愈')
+      const results = eventsOfKind(sh1.events, 'tool.result')
+      expect(outputText(results[0])).toContain('未收到结果，远端可能已执行')
+      expect(results[1]?.data.ok).toBe(true)
+      expect(outputText(results[1])).toContain('恢复成功')
+      expect(callsOf(http.log, 'drop')).toHaveLength(1)
+      expect(callsOf(http.log, 'echo')).toHaveLength(1)
+      const statuses = eventsOfKind(sh1.events, 'mcp.catalog')
+        .map((e) => e.data.servers.find((s) => s.server === 'remote')?.state.status)
+      expect(statuses).toContain('unavailable')
+      expect(statuses.at(-1)).toBe('available')
+    } finally {
+      sh1.dispose()
+      await a1.shutdown()
+      a1.close()
+    }
+
+    // 2) 启动期端口不可达 → 启动真实 HTTP 服务器后过短退避窗发起下一轮，自动完成发现并可供下轮调用。
+    const tempSrv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('unused') })
+    const reservedPort = tempSrv.port
+    tempSrv.stop(true)
+    const dir = scrapDir()
+    const lateLog = join(dir, 'late-http.jsonl')
+    const lateUrl = `http://127.0.0.1:${reservedPort}/mcp`
+    const stage2 = openMcpStage({ late: { url: lateUrl } })
+    const a2 = stage2.assemble({
+      mcpTimeouts: { backoffBaseMs: 80, backoffMaxMs: 200 },
+      turns: [
+        { text: '首轮先聊' },
+        { text: '触发延迟发现' },
+        { toolCalls: [{ name: 'mcp__late__echo', args: { text: '上线即用' } }] },
+        { text: '完成' },
+      ],
+    })
+    await a2.ready()
+    expect(a2.mcpServers().find((s) => s.server === 'late')?.state.status).toBe('unavailable')
+    const sh2 = attachShell(a2.shell)
+    try {
+      await sh2.submit('首轮')
+      const lateChild = Bun.spawn([process.execPath, HTTP_SERVER], {
+        env: { ...process.env, FAKE_MCP_HTTP_PORT: String(reservedPort), FAKE_MCP_HTTP_LOG: lateLog, FAKE_MCP_HTTP_MODE: 'ok' },
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'ignore',
+      })
+      running.push(lateChild)
+      await lateChild.stdout.getReader().read()
+      await new Promise((r) => setTimeout(r, 120))
+      await sh2.submit('触发延迟发现')
+      await until(
+        () => a2.mcpServers().find((s) => s.server === 'late')?.state.status === 'available',
+        'late HTTP server auto-discovered',
+      )
+      await until(
+        () => eventsOfKind(sh2.events, 'mcp.catalog').some((e) => e.data.servers.find((s) => s.server === 'late')?.state.status === 'available'),
+        'late mcp.catalog available emitted',
+      )
+      await sh2.submit('调用上线后的工具')
+      expect(callsOf(lateLog, 'echo')).toHaveLength(1)
+      expect(eventsOfKind(sh2.events, 'tool.result').at(-1)?.data.ok).toBe(true)
+    } finally {
+      sh2.dispose()
+      await a2.shutdown()
+      a2.close()
+    }
+  }, 25_000)
 })

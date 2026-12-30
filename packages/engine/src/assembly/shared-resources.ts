@@ -48,7 +48,14 @@ export type SharedResourcesDeps = {
     readonly modelFetch?: FetchLike | undefined
     readonly executionId?: string | undefined
     readonly mcpTimeouts?:
-      | { readonly connectTimeoutMs?: number; readonly callTimeoutMs?: number }
+      | {
+          readonly connectTimeoutMs?: number
+          readonly callTimeoutMs?: number
+          readonly idleTimeoutMs?: number
+          readonly catalogTtlMs?: number
+          readonly backoffBaseMs?: number
+          readonly backoffMaxMs?: number
+        }
       | undefined
   }
   readonly coding?: CodingOrInjection | undefined
@@ -59,6 +66,7 @@ export type SharedResourcesDeps = {
   readonly savedAgent?: CollabMember | undefined
   readonly onHubError: (error: unknown) => void
   readonly onAfterEmit?: ((event: KernelEvent) => void) | undefined
+  readonly onMcpChange?: (() => void) | undefined
 }
 
 export type SharedResources = {
@@ -127,6 +135,19 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
     ...(options.mcpTimeouts?.callTimeoutMs === undefined
       ? {}
       : { callTimeoutMs: options.mcpTimeouts.callTimeoutMs }),
+    ...(options.mcpTimeouts?.idleTimeoutMs === undefined
+      ? {}
+      : { idleTimeoutMs: options.mcpTimeouts.idleTimeoutMs }),
+    ...(options.mcpTimeouts?.catalogTtlMs === undefined
+      ? {}
+      : { catalogTtlMs: options.mcpTimeouts.catalogTtlMs }),
+    ...(options.mcpTimeouts?.backoffBaseMs === undefined
+      ? {}
+      : { backoffBaseMs: options.mcpTimeouts.backoffBaseMs }),
+    ...(options.mcpTimeouts?.backoffMaxMs === undefined
+      ? {}
+      : { backoffMaxMs: options.mcpTimeouts.backoffMaxMs }),
+    ...(deps.onMcpChange === undefined ? {} : { onChange: deps.onMcpChange }),
   })
 
   const mcpTools = (): readonly ToolDefinition[] =>

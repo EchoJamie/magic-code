@@ -37,13 +37,20 @@ export type StdioConnectionOptions = {
   readonly config: McpStdioConfig
   readonly connectTimeoutMs?: number
   readonly callTimeoutMs?: number
+  readonly idleTimeoutMs?: number
+  readonly catalogTtlMs?: number
+  readonly backoffBaseMs?: number
+  readonly backoffMaxMs?: number
+  readonly now?: () => number
+  readonly onChange?: () => void
   /** **归属账**——这一条连接起来的进程组记它一笔（见 `OwnedStdioOptions.ledger`）。 */
   readonly ledger?: ProcessLedger | undefined
 }
 
-/** stdio 连接——端口 ＋ 起手（**启动那一步归编排者调**，端口本身不含它）。 */
+/** stdio 连接——端口 ＋ 起手与保鲜（启动那一步归编排者调）。 */
 export interface StdioConnection extends McpConnection {
   start(): Promise<void>
+  refreshIfStale(): void
 }
 
 /** 造一条 stdio 连接——**造了不等于连了**（`start()` 才拉进程）。 */
@@ -54,6 +61,12 @@ export function createStdioConnection(options: StdioConnectionOptions): StdioCon
     server: options.server,
     ...(options.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: options.connectTimeoutMs }),
     ...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.catalogTtlMs === undefined ? {} : { catalogTtlMs: options.catalogTtlMs }),
+    ...(options.backoffBaseMs === undefined ? {} : { backoffBaseMs: options.backoffBaseMs }),
+    ...(options.backoffMaxMs === undefined ? {} : { backoffMaxMs: options.backoffMaxMs }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.onChange === undefined ? {} : { onChange: options.onChange }),
     driver: {
       kind: 'stdio',
       // 自己 spawn、自成进程组：归属在启动那一刻定死，收尾按组收（见 `stdio-transport.ts`）
@@ -68,8 +81,16 @@ export function createStdioConnection(options: StdioConnectionOptions): StdioCon
         }),
       startupReason: (error) => startupReason(error, config.command),
       goneReason: SERVER_GONE,
+      isHardStartupError: (error) => isHardStartupError(error),
     },
   })
+}
+
+/** 仅无执行权限或协议级硬拒视作硬错；ENOENT 允许用户后续补装命令后随退避自动恢复。 */
+function isHardStartupError(error: unknown): boolean {
+  const code = (error as { readonly code?: unknown } | null)?.code
+  if (code === 'EACCES') return true
+  return error instanceof McpError
 }
 
 /**

@@ -95,6 +95,7 @@ async function connectStdio(
     readonly dir?: string
     readonly callTimeoutMs?: number
     readonly connectTimeoutMs?: number
+    readonly idleTimeoutMs?: number
     readonly mode?: string
     readonly delayMs?: number
   } = {},
@@ -118,6 +119,7 @@ async function connectStdio(
     },
     ...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
     ...(options.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: options.connectTimeoutMs }),
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
   })
 
   await connection.start()
@@ -219,7 +221,7 @@ describe('stdio 传输', () => {
   })
 
   test('超时、取消与在途断连各有确定结果', async () => {
-    const { connection } = await connectStdio({}, { callTimeoutMs: 300 })
+    const { connection, log } = await connectStdio({}, { callTimeoutMs: 300 })
     const timedOut = await connection.call('slow', {})
     expect(timedOut.kind === 'failed' ? timedOut.failure : undefined).toBe('timeout')
 
@@ -231,16 +233,23 @@ describe('stdio 传输', () => {
 
     const crashed = await connection.call('boom', {})
     expect(crashed).toMatchObject({ kind: 'failed', failure: 'unreachable' })
+    const oldPid = callsOf(log, 'boom')[0]?.pid
+    expect(typeof oldPid).toBe('number')
     await waitState(connection, 'unavailable')
     expect(connection.state.status).toBe('unavailable')
     expect(connection.tools().map((tool) => tool.name)).toContain('echo')
 
-    const after = await connection.call('echo', { text: 'x' })
-    expect(after.kind === 'failed' ? after.failure : undefined).toBe('not-sent')
+    // 崩溃不重放 boom，但紧接着的新调用应自动重新拉起子进程并成功。
+    const recovered = await connection.call('echo', { text: 'x' })
+    expect(recovered).toEqual({ kind: 'result', ok: true, parts: [{ kind: 'text', text: 'x' }] })
+    expect(connection.state.status).toBe('available')
+    expect(callsOf(log, 'boom')).toHaveLength(1)
+    expect(callsOf(log, 'echo')[0]?.pid).not.toBe(oldPid)
 
     await connection.close()
     expect(connection.state.status).toBe('unavailable')
     expect(connection.tools()).toEqual([])
+    expect((await connection.call('echo', { text: 'after-close' }) as { failure?: string }).failure).toBe('not-sent')
   })
 
   test('缺失可执行文件起手失败不抛且错误人话、关闭释放进程且幂等', async () => {
@@ -487,9 +496,37 @@ describe('Streamable HTTP 传输', () => {
     expect(callsOf(boomSrv.log, 'boom')).toHaveLength(1)
     await waitState(c2, 'unavailable')
     expect(c2.tools().map((tool) => tool.name)).toContain('echo')
-    expect((await c2.call('echo', { text: 'x' }) as { failure?: string }).failure).toBe('not-sent')
+    const afterDead = await c2.call('echo', { text: 'x' })
+    expect(afterDead).toMatchObject({ kind: 'failed', failure: 'not-sent' })
+    expect(afterDead.kind === 'failed' ? afterDead.reason : '').toContain('连不上')
     expect(callsOf(boomSrv.log)).toHaveLength(1)
     await c2.close()
+
+    const dropSrv = await serveHttp()
+    const cDrop = await connectHttp({ url: dropSrv.url }, { callTimeoutMs: 5_000 })
+    expect((await cDrop.call('drop', {}) as { failure?: string }).failure).toBe('unreachable')
+    expect(callsOf(dropSrv.log, 'drop')).toHaveLength(1)
+    await waitState(cDrop, 'unavailable')
+    expect(await cDrop.call('echo', { text: 'auto-healed' })).toEqual({
+      kind: 'result',
+      ok: true,
+      parts: [{ kind: 'text', text: 'auto-healed' }],
+    })
+    expect(cDrop.state.status).toBe('available')
+    expect(callsOf(dropSrv.log, 'drop')).toHaveLength(1)
+    await cDrop.close()
+
+    const expireSrv = await serveHttp()
+    const cExpire = await connectHttp({ url: expireSrv.url }, { callTimeoutMs: 5_000 })
+    expect(await cExpire.call('expire_session', {})).toMatchObject({ kind: 'result', ok: true })
+    expect(await cExpire.call('echo', { text: 'new-session' })).toEqual({
+      kind: 'result',
+      ok: true,
+      parts: [{ kind: 'text', text: 'new-session' }],
+    })
+    expect(cExpire.state.status).toBe('available')
+    expect(sessionTally(expireSrv.log).opened).toBe(2)
+    await cExpire.close()
 
     const killSrv = await serveHttp()
     const c3 = await connectHttp({ url: killSrv.url }, { callTimeoutMs: 5_000 })
@@ -676,5 +713,34 @@ describe('生命周期并发与退出竞态', () => {
     const t2 = sessionTally(startSrv.log)
     expect(t2.opened).toBe(1)
     expect(t2.closed).toBe(0)
+  })
+
+  test('stdio 空闲回收释放子进程并保留工具目录，下次调用按需拉起新进程', async () => {
+    const { connection, log } = await connectStdio({}, { idleTimeoutMs: 80 })
+    try {
+      expect(await connection.call('echo', { text: 'first' })).toEqual({
+        kind: 'result',
+        ok: true,
+        parts: [{ kind: 'text', text: 'first' }],
+      })
+      const firstPid = callsOf(log, 'echo')[0]?.pid as number
+      expect(isAlive(firstPid)).toBe(true)
+
+      await waitGone(firstPid)
+      expect(isAlive(firstPid)).toBe(false)
+      expect(connection.state.status).toBe('available')
+      expect(connection.tools().map((tool) => tool.name)).toContain('echo')
+
+      expect(await connection.call('echo', { text: 'woke' })).toEqual({
+        kind: 'result',
+        ok: true,
+        parts: [{ kind: 'text', text: 'woke' }],
+      })
+      const secondPid = callsOf(log, 'echo')[1]?.pid as number
+      expect(secondPid).not.toBe(firstPid)
+      expect(isAlive(secondPid)).toBe(true)
+    } finally {
+      await connection.close()
+    }
   })
 })

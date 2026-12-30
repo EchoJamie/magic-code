@@ -87,6 +87,16 @@ const TOOLS = [
     description: '调用中途让服务器自己死掉（断流的靶子）',
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
+  {
+    name: 'drop',
+    description: '只破坏本次 SSE 响应流而不退出服务器（单次断流靶子）',
+    inputSchema: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'expire_session',
+    description: '丢弃服务端会话记录而不发 DELETE（模拟 404 会话过期）',
+    inputSchema: { type: 'object', properties: {}, required: [] },
+  },
 ]
 
 /** 一次留痕——服务器自己数自己（判据由此而来）。 */
@@ -212,16 +222,38 @@ async function mcpFetch(request: Request): Promise<Response> {
   if (session !== undefined) {
     const found = sessions.get(session)
     if (found === undefined) return new Response('no such session', { status: 404 })
+    if (request.method === 'POST') {
+      const cloned = await request.clone().json().catch(() => null) as {
+        readonly method?: string
+        readonly params?: { readonly name?: string; readonly arguments?: Record<string, unknown> }
+      } | null
+      if (cloned?.method === 'tools/call' && cloned.params?.name === 'drop') {
+        record({ kind: 'call', tool: 'drop', args: cloned.params.arguments ?? {} })
+        const encoder = new TextEncoder()
+        const broken = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(': priming\n\n'))
+            setTimeout(() => controller.error(new Error('single stream dropped')), 20)
+          },
+        })
+        return new Response(broken, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+    }
     return found.handleRequest(request)
   }
 
   return startSession()
 
   async function startSession(): Promise<Response> {
+    let assignedSessionId: string | undefined
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
       enableJsonResponse: JSON_RESPONSE,
       onsessioninitialized: (id) => {
+        assignedSessionId = id
         sessions.set(id, transport)
         record({ kind: 'session', op: 'open', id })
       },
@@ -241,6 +273,10 @@ async function mcpFetch(request: Request): Promise<Response> {
       if (tool === 'slow') return forever()
       // 断流的靶子：调用进来了、活还没干完，**进程自己没了**——POST 的响应流当场断掉
       if (tool === 'boom') process.exit(9)
+      if (tool === 'expire_session') {
+        if (assignedSessionId !== undefined) sessions.delete(assignedSessionId)
+        return { content: [{ type: 'text', text: 'session expired' }] }
+      }
 
       return content(tool, args) as never
     })
