@@ -154,4 +154,27 @@ final class StreamTests: XCTestCase {
         XCTAssertEqual(steps.map(\.title), ["Patch", "Verify"])
         XCTAssertEqual(steps.map(\.status), [.completed, .inProgress])
     }
+
+    @MainActor func testInboxReportCardHidesDuplicateSummaryWhenFullReplyIsShown() {
+        let store = CompanionStore()
+        let report = CompanionReport(id: "r1", scheduleId: "s1", sessionId: "sess-1",
+            scheduledFor: 1000, startedAt: 1000, endedAt: 5000, outcome: .succeeded,
+            summary: String(repeating: "这是一段会被截断的重复摘要。", count: 8), error: nil,
+            inboxStatus: .unread, promotedAt: nil, finalEntryId: 9, nodeName: "Mac",
+            title: "Nightly", workspace: "/src")
+        let withoutSummary = UIHostingController(rootView: InboxReportOriginCard(store: store, report: report, showSummary: false, onArchive: { _ in }))
+            .sizeThatFits(in: CGSize(width: 360, height: CGFloat.infinity)).height
+        let withSummary = UIHostingController(rootView: InboxReportOriginCard(store: store, report: report, showSummary: true, onArchive: { _ in }))
+            .sizeThatFits(in: CGSize(width: 360, height: CGFloat.infinity)).height
+        XCTAssertLessThan(withoutSummary, withSummary)
+
+        let failed = CompanionReport(id: "r2", scheduleId: "s1", sessionId: "sess-2",
+            scheduledFor: 1000, startedAt: 1000, endedAt: 5000, outcome: .failed,
+            summary: "partial", error: String(repeating: "模型调用失败说明。", count: 8),
+            inboxStatus: .unread, promotedAt: nil, nodeName: "Mac",
+            title: "Nightly", workspace: "/src")
+        let failedCard = UIHostingController(rootView: InboxReportOriginCard(store: store, report: failed, showSummary: false, onArchive: { _ in }))
+            .sizeThatFits(in: CGSize(width: 360, height: CGFloat.infinity)).height
+        XCTAssertGreaterThan(failedCard, withoutSummary)
+    }
 }

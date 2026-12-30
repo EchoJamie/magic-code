@@ -2287,12 +2287,13 @@ public struct CompanionReport: Codable, Hashable, Sendable {
     public var error: String?
     public var inboxStatus: ScheduleInboxStatus
     public var promotedAt: Double?
+    public var finalEntryId: Double?
     public var nodeId: String?
     public var nodeName: String
     public var title: String
     public var workspace: String
     public var faulted: Bool?
-    public init(id: String, scheduleId: String, sessionId: String, scheduledFor: Double, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, summary: String?, error: String?, inboxStatus: ScheduleInboxStatus, promotedAt: Double?, nodeId: String? = nil, nodeName: String, title: String, workspace: String, faulted: Bool? = nil) {
+    public init(id: String, scheduleId: String, sessionId: String, scheduledFor: Double, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, summary: String?, error: String?, inboxStatus: ScheduleInboxStatus, promotedAt: Double?, finalEntryId: Double? = nil, nodeId: String? = nil, nodeName: String, title: String, workspace: String, faulted: Bool? = nil) {
         self.id = id
         self.scheduleId = scheduleId
         self.sessionId = sessionId
@@ -2304,13 +2305,14 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         self.error = error
         self.inboxStatus = inboxStatus
         self.promotedAt = promotedAt
+        self.finalEntryId = finalEntryId
         self.nodeId = nodeId
         self.nodeName = nodeName
         self.title = title
         self.workspace = workspace
         self.faulted = faulted
     }
-    private enum CodingKeys: String, CodingKey { case id, scheduleId, sessionId, scheduledFor, startedAt, endedAt, outcome, summary, error, inboxStatus, promotedAt, nodeId, nodeName, title, workspace, faulted }
+    private enum CodingKeys: String, CodingKey { case id, scheduleId, sessionId, scheduledFor, startedAt, endedAt, outcome, summary, error, inboxStatus, promotedAt, finalEntryId, nodeId, nodeName, title, workspace, faulted }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
@@ -2324,6 +2326,7 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         self.error = try c.decode(String?.self, forKey: .error)
         self.inboxStatus = try c.decode(ScheduleInboxStatus.self, forKey: .inboxStatus)
         self.promotedAt = try c.decode(Double?.self, forKey: .promotedAt)
+        self.finalEntryId = try c.decodeIfPresent(Double.self, forKey: .finalEntryId)
         self.nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
         self.nodeName = try c.decode(String.self, forKey: .nodeName)
         self.title = try c.decode(String.self, forKey: .title)
@@ -2343,23 +2346,13 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         try c.encode(self.error, forKey: .error)
         try c.encode(self.inboxStatus, forKey: .inboxStatus)
         try c.encode(self.promotedAt, forKey: .promotedAt)
+        try c.encodeIfPresent(self.finalEntryId, forKey: .finalEntryId)
         try c.encodeIfPresent(self.nodeId, forKey: .nodeId)
         try c.encode(self.nodeName, forKey: .nodeName)
         try c.encode(self.title, forKey: .title)
         try c.encode(self.workspace, forKey: .workspace)
         try c.encodeIfPresent(self.faulted, forKey: .faulted)
     }
-}
-
-public enum RichEntryKind: String, CaseIterable, Codable, Hashable, Sendable {
-    case user = "user"
-    case assistant = "assistant"
-    case notice = "notice"
-    case handoff = "handoff"
-    case local = "local"
-    case agentMessage = "agent-message"
-    case summary = "summary"
-    case activity = "activity"
 }
 
 public struct RichSpan: Codable, Hashable, Sendable {
@@ -2625,6 +2618,17 @@ public enum RichBlock: Codable, Hashable, Sendable {
             try payload.encode(to: encoder)
         }
     }
+}
+
+public enum RichEntryKind: String, CaseIterable, Codable, Hashable, Sendable {
+    case user = "user"
+    case assistant = "assistant"
+    case notice = "notice"
+    case handoff = "handoff"
+    case local = "local"
+    case agentMessage = "agent-message"
+    case summary = "summary"
+    case activity = "activity"
 }
 
 public struct RichRef: Codable, Hashable, Sendable {
@@ -2978,6 +2982,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
     public var runs: [CompanionReport]?
     public var nextRun: CompanionRunCursor?
     public var report: CompanionReport?
+    public var reportBlocks: [RichBlock]?
     public var session: String?
     public var rich: [RichEntry]?
     public var modelChoice: ModelChoice?
@@ -2985,7 +2990,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
     public var paths: CompanionResultPaths?
     public var skills: CompanionResultSkills?
     public var models: CompanionResultModels?
-    public init(request: String, error: String? = nil, note: String? = nil, snapshot: SettingsSnapshot? = nil, preferences: PublicPreferences? = nil, preferencesStamp: String?? = nil, matches: [JSONValue]? = nil, workspaces: [CompanionWorkspace]? = nil, schedules: [CompanionSchedule]? = nil, runs: [CompanionReport]? = nil, nextRun: CompanionRunCursor? = nil, report: CompanionReport? = nil, session: String? = nil, rich: [RichEntry]? = nil, modelChoice: ModelChoice? = nil, before: Double? = nil, paths: CompanionResultPaths? = nil, skills: CompanionResultSkills? = nil, models: CompanionResultModels? = nil) {
+    public init(request: String, error: String? = nil, note: String? = nil, snapshot: SettingsSnapshot? = nil, preferences: PublicPreferences? = nil, preferencesStamp: String?? = nil, matches: [JSONValue]? = nil, workspaces: [CompanionWorkspace]? = nil, schedules: [CompanionSchedule]? = nil, runs: [CompanionReport]? = nil, nextRun: CompanionRunCursor? = nil, report: CompanionReport? = nil, reportBlocks: [RichBlock]? = nil, session: String? = nil, rich: [RichEntry]? = nil, modelChoice: ModelChoice? = nil, before: Double? = nil, paths: CompanionResultPaths? = nil, skills: CompanionResultSkills? = nil, models: CompanionResultModels? = nil) {
         self.request = request
         self.error = error
         self.note = note
@@ -2998,6 +3003,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.runs = runs
         self.nextRun = nextRun
         self.report = report
+        self.reportBlocks = reportBlocks
         self.session = session
         self.rich = rich
         self.modelChoice = modelChoice
@@ -3006,7 +3012,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.skills = skills
         self.models = models
     }
-    private enum CodingKeys: String, CodingKey { case request, error, note, snapshot, preferences, preferencesStamp, matches, workspaces, schedules, runs, nextRun, report, session, rich, modelChoice, before, paths, skills, models }
+    private enum CodingKeys: String, CodingKey { case request, error, note, snapshot, preferences, preferencesStamp, matches, workspaces, schedules, runs, nextRun, report, reportBlocks, session, rich, modelChoice, before, paths, skills, models }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.request = try c.decode(String.self, forKey: .request)
@@ -3021,6 +3027,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.runs = try c.decodeIfPresent([CompanionReport].self, forKey: .runs)
         self.nextRun = try c.decodeIfPresent(CompanionRunCursor.self, forKey: .nextRun)
         self.report = try c.decodeIfPresent(CompanionReport.self, forKey: .report)
+        self.reportBlocks = try c.decodeIfPresent([RichBlock].self, forKey: .reportBlocks)
         self.session = try c.decodeIfPresent(String.self, forKey: .session)
         self.rich = try c.decodeIfPresent([RichEntry].self, forKey: .rich)
         self.modelChoice = try c.decodeIfPresent(ModelChoice.self, forKey: .modelChoice)
@@ -3043,6 +3050,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         try c.encodeIfPresent(self.runs, forKey: .runs)
         try c.encodeIfPresent(self.nextRun, forKey: .nextRun)
         try c.encodeIfPresent(self.report, forKey: .report)
+        try c.encodeIfPresent(self.reportBlocks, forKey: .reportBlocks)
         try c.encodeIfPresent(self.session, forKey: .session)
         try c.encodeIfPresent(self.rich, forKey: .rich)
         try c.encodeIfPresent(self.modelChoice, forKey: .modelChoice)

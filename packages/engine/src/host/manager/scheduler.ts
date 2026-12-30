@@ -582,6 +582,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       endedAt,
       summary,
       error,
+      finalEntryId: active.lastAssistantEntry ?? null,
       faultThreshold,
       ...(isOnceNonManual ? { nextStatus: 'completed' as const, nextRunAt: null } : {}),
     })

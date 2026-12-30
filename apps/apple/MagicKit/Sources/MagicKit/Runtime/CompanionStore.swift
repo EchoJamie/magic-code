@@ -113,7 +113,7 @@ public final class CompanionStore {
     @ObservationIgnored private var local: LocalEngine?
     @ObservationIgnored private var localBase: String?
     @ObservationIgnored private var localNode: String?
-    @ObservationIgnored var viewedReports: [DesktopTarget: [RichEntry]] = [:]
+    @ObservationIgnored public var viewedReports: [DesktopTarget: [RichBlock]] = [:]
 
     public func canAccessReport(nodeId: String?) -> Bool {
         connected && (!isRemote || nodeId != nil)
@@ -142,7 +142,7 @@ public final class CompanionStore {
             merged.append(row)
         }
         reports = merged.sorted { $0.startedAt > $1.startedAt }
-        let visible = Set(merged.map { DesktopTarget($0.sessionId, nodeId: $0.nodeId) })
+        let visible = Set(merged.map { DesktopTarget($0.id, nodeId: $0.nodeId) })
         viewedReports = viewedReports.filter { visible.contains($0.key) }
     }
 

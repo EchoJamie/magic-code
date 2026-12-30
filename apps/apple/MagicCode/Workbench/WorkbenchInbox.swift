@@ -5,7 +5,6 @@ struct WorkbenchInbox: View {
     let model: AppModel
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
-    @State private var reportAtTop = true
     @State private var reportGit: NativeGitContext?
     @State private var scope = Scope.all
     @State private var undo: CompanionReport?
@@ -105,6 +104,9 @@ struct WorkbenchInbox: View {
                 try Task.checkCancellation()
                 linkedReport = result.report
                 linkedReport?.nodeId = target.nodeId
+                if let blocks = result.reportBlocks {
+                    store.viewedReports[target] = blocks
+                }
                 if let linkedReport, linkedReport.inboxStatus != status {
                     state.updateReportSelection(in: reports.map(key), moved: target)
                 }
@@ -223,15 +225,9 @@ struct WorkbenchInbox: View {
                                 state.showSchedules()
                             }.foregroundStyle(style.danger)
                         }
-                        if let summary = selected.summary, summary != selected.error {
-                            Text(summary).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
-                        }
-                        DesktopTranscriptView(store: store, session: target, mode: .report, reportAtTop: reportAtTop)
+                        DesktopReportBodyView(store: store, report: selected).id(key(selected))
                     }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 20)
                 }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.y + geometry.contentInsets.top <= 0
-                } action: { _, reached in reportAtTop = reached }
                 WorkbenchComposer(model: model, target: target, report: true)
                     .padding(.horizontal, 20).frame(height: 52).background(style.sidebar).desktopRule(style.hairline, edge: .top)
             }.id(target)
@@ -352,6 +348,46 @@ struct WorkbenchInbox: View {
         default: return false
         }
         return true
+    }
+}
+
+/// Renders only the report's final assistant reply (`RichBlock[]`), with offline cache fallback.
+private struct DesktopReportBodyView: View {
+    let store: CompanionStore
+    let report: CompanionReport
+    @Environment(\.magicStyle) private var style
+    @Environment(\.magicLanguage) private var lang
+    @State private var content = ReportContent()
+
+    private var query: ReportContent.Query {
+        ReportContent.Query(
+            report: report,
+            nodeId: report.nodeId,
+            accessible: store.canAccessReport(nodeId: report.nodeId),
+            serviceInstance: store.identity?.serviceInstance
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !content.blocks.isEmpty {
+                RichBlockView(blocks: content.blocks)
+            } else if let failure = content.failure {
+                HStack {
+                    Text(failure).foregroundStyle(style.danger).textSelection(.enabled)
+                    Button(lang("重试", "Retry")) {
+                        Task { await content.read(store: store, report: report, nodeId: report.nodeId) }
+                    }
+                }.padding(.vertical, 10)
+            } else if !content.loaded {
+                ProgressView().controlSize(.small).padding(.vertical, 10)
+            } else if report.error == nil, !content.hasCachedBody, let summary = report.summary {
+                Text(summary).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
+            }
+        }
+        .task(id: query) {
+            await content.read(store: store, report: report, nodeId: report.nodeId)
+        }
     }
 }
 

@@ -60,6 +60,30 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(result.rich?.first?.blocks == [.rule, .table(.init(rows: [[[.init(text: "OK", bold: true)]]]))])
 }
 
+@Test func companionReportRoundTripWithFinalEntryIdAndReportBlocks() throws {
+    let response = try roundTrip(CompanionResponse.self, """
+    {"t":"companion.result","request":"r5","report":{
+      "id":"run-1","scheduleId":"sched-1","sessionId":"sess-1","scheduledFor":100,"startedAt":101,"endedAt":120,
+      "outcome":"succeeded","summary":"preview","error":null,"inboxStatus":"unread","promotedAt":null,
+      "finalEntryId":42,"nodeName":"Mac","title":"Audit","workspace":"/src"},
+     "reportBlocks":[{"kind":"heading","depth":2,"spans":[{"text":"Summary"}]},
+       {"kind":"prose","spans":[{"text":"All passed"}]}]}
+    """)
+    guard case let .companionResult(result) = response else { Issue.record("缺少战报应答"); return }
+    #expect(result.report?.finalEntryId == 42)
+    #expect(result.reportBlocks == [
+        .heading(.init(depth: 2, spans: [.init(text: "Summary")])),
+        .prose(.init(spans: [.init(text: "All passed")])),
+    ])
+
+    let legacy = try JSONDecoder().decode(CompanionReport.self, from: Data("""
+    {"id":"run-0","scheduleId":"sched-1","sessionId":"sess-0","scheduledFor":1,"startedAt":2,"endedAt":3,
+     "outcome":"succeeded","summary":"legacy","error":null,"inboxStatus":"unread","promotedAt":null,
+     "nodeName":"Mac","title":"Legacy","workspace":"/src"}
+    """.utf8))
+    #expect(legacy.finalEntryId == nil)
+}
+
 @Test func scheduledWorkProjection() throws {
     let response = try roundTrip(CompanionResponse.self, """
     {"t":"native.projection","projection":{"serviceInstance":"engine","revision":1,"accepting":true,

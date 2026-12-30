@@ -113,7 +113,7 @@ function runRowOf(
   includeInboxStatus = false,
 ): PickerRow {
   const outcome = scheduleOutcomeMeta(run.outcome)
-  const shortSummary = previewText(run.summary ?? run.error)
+  const shortSummary = previewText(run.error ?? run.summary)
   const inboxTag = includeInboxStatus
     ? run.inboxStatus === 'unread' ? '未读' : run.inboxStatus === 'archived' ? '已归档' : '已接管'
     : ''
@@ -127,7 +127,7 @@ function runRowOf(
   const detailLines = [
     `${safeTitle} · ${outcome.label}${inboxTag ? ` · ${inboxTag}` : ''}`,
     `触发：${formatScheduleTime(run.scheduledFor)} · 开始：${formatScheduleTime(run.startedAt)}${run.endedAt !== null ? ` · 结束：${formatScheduleTime(run.endedAt)}` : ''}`,
-    ...(run.summary ? [`摘要：${sanitizeForDisplay(run.summary)}`] : []),
+    ...(run.summary && run.summary !== run.error ? [`摘要：${sanitizeForDisplay(run.summary)}`] : []),
     ...(run.error ? [`错误：${sanitizeForDisplay(run.error)}`] : []),
   ]
   return {

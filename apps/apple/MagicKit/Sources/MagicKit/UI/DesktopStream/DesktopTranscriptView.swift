@@ -2,12 +2,11 @@
 import SwiftUI
 
 public struct DesktopTranscriptView: View {
-    public enum Mode { case transcript, report, trace, diffs }
+    public enum Mode { case transcript, trace, diffs }
 
     let store: CompanionStore
     let session: DesktopTarget
     let mode: Mode
-    let reportAtTop: Bool
     let noticeEntry: Double?
     let notice: AttentionItem?
     @Environment(\.controlActiveState) private var active
@@ -18,12 +17,11 @@ public struct DesktopTranscriptView: View {
     @Environment(\.magicLanguage) private var lang
     @State private var history = TranscriptHistory()
 
-    public init(store: CompanionStore, session: DesktopTarget, mode: Mode = .transcript, reportAtTop: Bool = false,
+    public init(store: CompanionStore, session: DesktopTarget, mode: Mode = .transcript,
                 noticeEntry: Double? = nil, notice: AttentionItem? = nil) {
         self.store = store
         self.session = session
         self.mode = mode
-        self.reportAtTop = reportAtTop
         self.noticeEntry = noticeEntry
         self.notice = notice
     }
@@ -33,34 +31,28 @@ public struct DesktopTranscriptView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if history.loaded {
-                if mode == .report {
-                    stream.onChange(of: reportAtTop) { _, reached in
-                        if reached, history.failure == nil, let before = history.before { Task { await read(older: before) } }
+                ScrollView {
+                    stream.scrollTargetLayout()
+                }
+                .scrollPosition($position, anchor: .top)
+                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.top, for: .alignment)
+                .overlay(alignment: .bottomTrailing) {
+                    if !atEnd && !trace {
+                        LatestMessageButton { position.scrollTo(edge: .bottom) }
                     }
-                } else {
-                    ScrollView {
-                        stream.scrollTargetLayout()
-                    }
-                    .scrollPosition($position, anchor: .top)
-                    .defaultScrollAnchor(.bottom)
-                    .defaultScrollAnchor(.top, for: .alignment)
-                    .overlay(alignment: .bottomTrailing) {
-                        if !atEnd && !trace {
-                            LatestMessageButton { position.scrollTo(edge: .bottom) }
-                        }
-                    }
-                    .onChange(of: history.rows.last) { [atEnd] in
-                        if atEnd && !trace { position.scrollTo(edge: .bottom) }
-                    }
-                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { [atEnd] _ in
-                        if atEnd { position.scrollTo(edge: .bottom) }
-                    }
-                    .onScrollGeometryChange(for: Bool.self) { geometry in
-                        geometry.visibleRect.maxY >= geometry.contentSize.height - 1
-                    } action: { _, pinned in atEnd = pinned }
-                    .onAppear {
-                        if let noticeEntry { position.scrollTo(id: noticeEntry, anchor: .center) }
-                    }
+                }
+                .onChange(of: history.rows.last) { [atEnd] in
+                    if atEnd && !trace { position.scrollTo(edge: .bottom) }
+                }
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { [atEnd] _ in
+                    if atEnd { position.scrollTo(edge: .bottom) }
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.visibleRect.maxY >= geometry.contentSize.height - 1
+                } action: { _, pinned in atEnd = pinned }
+                .onAppear {
+                    if let noticeEntry { position.scrollTo(id: noticeEntry, anchor: .center) }
                 }
             } else if history.failure != nil {
                 retry
@@ -73,7 +65,7 @@ public struct DesktopTranscriptView: View {
                 store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: session.nodeId, ids: [id])))
             }
         }
-        .projectionTask(store, live: mode != .report) {
+        .projectionTask(store, live: true) {
             await read()
         }
     }
@@ -92,7 +84,7 @@ public struct DesktopTranscriptView: View {
         VStack(alignment: .leading, spacing: trace ? 0 : 14) {
             if history.failure?.before != nil {
                 retry
-            } else if mode != .report, let before = history.before {
+            } else if let before = history.before {
                 Color.clear.frame(height: 1)
                     .onScrollVisibilityChange { atTop = $0 }
                     .task(id: atTop ? before : nil) {
@@ -123,7 +115,7 @@ public struct DesktopTranscriptView: View {
                 retry
             } else if let note = history.note, !trace {
                 Text(note).foregroundStyle(style.secondary).textSelection(.enabled)
-            } else if history.rows.isEmpty && mode != .report {
+            } else if history.rows.isEmpty {
                 Text(lang("暂无记录", "No history")).foregroundStyle(style.muted).padding()
             }
         }
@@ -133,20 +125,10 @@ public struct DesktopTranscriptView: View {
     }
 
     private func read(older: Double? = nil) async {
-        if mode == .report, !store.canAccessReport(nodeId: session.nodeId) {
-            history.rows = store.viewedReports[session] ?? []
-            history.loaded = true
-            history.before = nil
-            history.failure = nil
-            return
-        }
         let first = history.rows.first?.id
         await history.read(store: store, session: session.id, nodeId: session.nodeId, older: older)
-        if let older, let first, history.before != older, mode != .report {
+        if let older, let first, history.before != older {
             position.scrollTo(id: first, anchor: .top)
-        }
-        if mode == .report, history.loaded {
-            store.viewedReports[session] = history.rows
         }
     }
 }

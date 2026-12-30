@@ -21,6 +21,7 @@ function seedV5Database(dir: string): void {
       ALTER TABLE sessions DROP COLUMN active_worktree;
       ALTER TABLE sessions DROP COLUMN model_choice;
       ALTER TABLE inputs DROP COLUMN failed_at;
+      ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
       UPDATE records_meta SET value = '5' WHERE key = 'schema_version';
     `)
   } finally {
@@ -36,7 +37,7 @@ describe('Schema v5 → 当前 迁移与 WorktreeStore', () => {
       prepareRecordsDir(dir)
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('14')
+        expect(SCHEMA_VERSION).toBe('15')
         expect(await store.listSessions()).toEqual([
           { id: 's-old', at: T0, title: '历史会话', workspace: ROOTS, archived: false },
         ])

@@ -326,4 +326,57 @@ describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {
       removeDataDir(dir)
     }
   })
+
+  test('finishRun 持久化 finalEntryId，重复 finishRun 幂等，promoteSessionRun 不覆写 finalEntryId', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
+    try {
+      store.schedules.create({
+        id: 's-final',
+        title: '锚定回复测试',
+        workspace: '/repo/alpha',
+        prompt: '生成总结',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('sess-final', T0)
+      store.schedules.recordRunStart({
+        id: 'r-final',
+        scheduleId: 's-final',
+        sessionId: 'sess-final',
+        scheduledFor: T0,
+        startedAt: T0 + 1,
+      })
+      expect(store.schedules.getRun('r-final')?.finalEntryId).toBeUndefined()
+
+      const settled = store.schedules.finishRun({
+        runId: 'r-final',
+        outcome: 'succeeded',
+        endedAt: T0 + 10,
+        summary: '简短摘要',
+        finalEntryId: 77,
+      })
+      expect(settled?.run.finalEntryId).toBe(77)
+
+      // 重复 finishRun 幂等，不覆盖已落定的 finalEntryId
+      const dup = store.schedules.finishRun({
+        runId: 'r-final',
+        outcome: 'succeeded',
+        endedAt: T0 + 11,
+        summary: '改写摘要',
+        finalEntryId: 88,
+      })
+      expect(dup?.run.finalEntryId).toBe(77)
+
+      // 晋升为普通会话后仍保留原落定的 finalEntryId
+      const promoted = store.schedules.promoteSessionRun('sess-final', T0 + 20)
+      expect(promoted.promoted).toBe(true)
+      expect(promoted.run?.finalEntryId).toBe(77)
+      expect(store.schedules.getRun('r-final')?.finalEntryId).toBe(77)
+    } finally {
+      store.close()
+      removeDataDir(dir)
+    }
+  })
 })

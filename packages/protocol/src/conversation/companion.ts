@@ -5,7 +5,7 @@ import type { SettingsAction, SettingsSnapshot } from '../shared/settings.ts'
 import type { ModelSwitchRequest, UserInput } from './control.ts'
 import type { EventDataOf } from './events.ts'
 import type { NativeRequest, NativeResponse } from './native.ts'
-import type { RichEntry } from './rich.ts'
+import type { RichBlock, RichEntry } from './rich.ts'
 import type { ScheduleCommand, ScheduleRecord, ScheduleRunRecord } from './schedule.ts'
 
 /** 节点未启用集群时没有公钥身份，缺省即连接本机。 */
@@ -68,6 +68,7 @@ export type CompanionResult = {
   readonly runs?: readonly CompanionReport[]
   readonly nextRun?: CompanionRunCursor
   readonly report?: CompanionReport
+  readonly reportBlocks?: readonly RichBlock[]
   readonly session?: string
   readonly rich?: readonly RichEntry[]
   readonly modelChoice?: ModelChoice

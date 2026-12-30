@@ -264,6 +264,7 @@ describe('构造与引导分离', () => {
           INSERT INTO ledger_members VALUES ('c1', 'member', 'a1', '{"reachability":"suspended"}', 1);
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
           UPDATE records_meta SET value = '4' WHERE key = 'schema_version';
         `)
       } finally { db.close() }

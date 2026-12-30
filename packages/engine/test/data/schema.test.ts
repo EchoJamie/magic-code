@@ -428,6 +428,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
             VALUES ('n-pending', 'other-session', 'needs-you', '20', ${T0 + 2}, '未投递旧提醒', NULL, 1, 0);
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
           UPDATE records_meta SET value = '8' WHERE key = 'schema_version';
         `)
       } finally { v8.close() }
@@ -475,6 +476,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           ALTER TABLE sessions DROP COLUMN plan;
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
           UPDATE records_meta SET value = '9' WHERE key = 'schema_version';
         `)
       } finally { v9.close() }
@@ -482,7 +484,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('14')
+        expect(SCHEMA_VERSION).toBe('15')
         expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
         const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
         migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
@@ -563,6 +565,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           VALUES (999, '${SESSION}', ${turnId}, 'agent-message', 'text', '', '{"messageId":1,"collaborationId":"c1","senderId":"a1"}', ${T0 + 5}, 'worker-old');
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
           UPDATE records_meta SET value = '10' WHERE key = 'schema_version';
         `)
       } finally { v10.close() }
@@ -598,7 +601,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
     } finally { removeDataDir(dir) }
   })
 
-  test.each(['11', '12', '13'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
+  test.each(['11', '12', '13', '14'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -614,8 +617,9 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       const previous = new Database(databasePathOf(dir))
       try {
         if (version === '11') previous.exec('DROP TABLE schedule_runs; DROP TABLE schedules;')
-        if (version !== '13') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
-        previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
+        if (version === '11' || version === '12') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
+        if (version !== '14') previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
+        if (version !== '11') previous.exec('ALTER TABLE schedule_runs DROP COLUMN final_entry_id')
         previous.query("UPDATE records_meta SET value = ? WHERE key = 'schema_version'").run(version)
       } finally { previous.close() }
 
@@ -655,6 +659,65 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
               .some((idx) => idx.unique === 1 && idx.origin === 'u'),
           ).toBe(true)
         } finally { db.close() }
+      } finally { migrated.close() }
+    } finally { removeDataDir(dir) }
+  })
+
+  test('v14 库原地迁移至 v15：既有 schedule_runs 保留且 final_entry_id 为 NULL，新落定可持久化 final_entry_id', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.schedules.create({
+        id: 's-v14',
+        title: '历史任务',
+        workspace: ROOTS[0]!,
+        prompt: '检查',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('sess-v14', T0)
+      store.schedules.recordTerminalRun({
+        id: 'run-v14',
+        scheduleId: 's-v14',
+        sessionId: 'sess-v14',
+        scheduledFor: T0,
+        at: T0 + 5,
+        outcome: 'succeeded',
+        summary: '旧摘要',
+      })
+      store.close()
+
+      const v14 = new Database(databasePathOf(dir))
+      try {
+        v14.exec("ALTER TABLE schedule_runs DROP COLUMN final_entry_id; UPDATE records_meta SET value = '14' WHERE key = 'schema_version';")
+      } finally { v14.close() }
+
+      prepareRecordsDir(dir)
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        const legacy = migrated.schedules.getRun('run-v14')
+        expect(legacy).toBeDefined()
+        expect(legacy?.summary).toBe('旧摘要')
+        expect(legacy?.finalEntryId).toBeUndefined()
+
+        migrated.createSession('sess-v15', T0 + 10)
+        migrated.schedules.recordRunStart({
+          id: 'run-v15',
+          scheduleId: 's-v14',
+          sessionId: 'sess-v15',
+          scheduledFor: T0 + 10,
+          startedAt: T0 + 10,
+        })
+        const settled = migrated.schedules.finishRun({
+          runId: 'run-v15',
+          outcome: 'succeeded',
+          endedAt: T0 + 20,
+          summary: '新摘要',
+          finalEntryId: 99,
+        })
+        expect(settled?.run.finalEntryId).toBe(99)
+        expect(migrated.schedules.getRun('run-v15')?.finalEntryId).toBe(99)
       } finally { migrated.close() }
     } finally { removeDataDir(dir) }
   })
