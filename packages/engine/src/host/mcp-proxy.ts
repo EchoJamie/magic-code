@@ -32,11 +32,30 @@ export interface ProxyMcpServers extends McpServers {
   setOnChange(listener: (() => void) | undefined): void
 }
 
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson)
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, item]) => item !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, item]) => [key, canonicalJson(item)]),
+    )
+  }
+  return value
+}
+
+function descriptorSignature(desc: { readonly name: string; readonly description?: string; readonly parameters: Readonly<Record<string, unknown>> }): string {
+  return JSON.stringify([desc.name, desc.description ?? null, canonicalJson(desc.parameters)])
+}
+
 type ProxyEntry = {
   readonly server: string
+  generation: number
   transport: 'stdio' | 'http'
   state: McpConnectionState
   tools: readonly McpToolInfo[]
+  toolDescriptors: Map<string, { readonly sig: string; readonly info: McpToolInfo }>
   rejected: readonly McpToolRejection[]
   readonly connection: McpConnection
 }
@@ -47,10 +66,11 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
   const entries = new Map<string, ProxyEntry>()
   let connections: readonly McpConnection[] = []
   let onChange: (() => void) | undefined = options.onChange
-  let closed = false
-  let initialSynced = false
+  let closed = options.signal?.aborted === true
+  let initialSynced = closed
   let readyPromise: Promise<void> | undefined
   const initialBarrier = Promise.withResolvers<void>()
+  if (closed) initialBarrier.resolve()
   const pendingCalls = new Map<string, (outcome: McpCallOutcome) => void>()
 
   const settlePendingCalls = (reason: string): void => {
@@ -67,12 +87,19 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
   }
 
   const makeEntry = (snap: McpServerSnapshot): ProxyEntry => {
-    const compiled = snap.tools.map(compileMcpTool)
+    const toolDescriptors = new Map<string, { readonly sig: string; readonly info: McpToolInfo }>()
+    const compiled = snap.tools.map((desc) => {
+      const info = compileMcpTool(desc)
+      toolDescriptors.set(desc.name, { sig: descriptorSignature(desc), info })
+      return info
+    })
     const entry: ProxyEntry = {
       server: snap.server,
+      generation: snap.generation ?? 0,
       transport: snap.transport,
       state: snap.state,
       tools: compiled,
+      toolDescriptors,
       rejected: snap.rejected,
       connection: {
         server: snap.server,
@@ -103,6 +130,7 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
               t: 'mcp.call',
               requestId,
               server: entry.server,
+              generation: entry.generation,
               tool,
               args,
               ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
@@ -124,22 +152,46 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
     const seen = new Set<string>()
     for (const snap of snapshots) {
       seen.add(snap.server)
+      const incomingGen = snap.generation ?? 0
       const existing = entries.get(snap.server)
       if (existing === undefined) {
         const created = makeEntry(snap)
         entries.set(snap.server, created)
         nextConnections.push(created.connection)
+      } else if (existing.generation !== incomingGen) {
+        existing.tools = []
+        existing.rejected = []
+        existing.state = { status: 'unavailable', reason: '配置已更新，连接已替换' }
+        const replacement = makeEntry(snap)
+        entries.set(snap.server, replacement)
+        nextConnections.push(replacement.connection)
       } else {
         existing.transport = snap.transport
         existing.state = snap.state
         existing.rejected = snap.rejected
-        const incoming = snap.tools.map(compileMcpTool)
+        const nextDescriptors = new Map<string, { readonly sig: string; readonly info: McpToolInfo }>()
+        const incoming = snap.tools.map((desc) => {
+          const sig = descriptorSignature(desc)
+          const cached = existing.toolDescriptors.get(desc.name)
+          const info = cached !== undefined && cached.sig === sig ? cached.info : compileMcpTool(desc)
+          nextDescriptors.set(desc.name, { sig, info })
+          return info
+        })
+        existing.toolDescriptors = nextDescriptors
         existing.tools = reconcileMcpTools(existing.tools, incoming).tools
         nextConnections.push(existing.connection)
       }
     }
     for (const name of [...entries.keys()]) {
-      if (!seen.has(name)) entries.delete(name)
+      if (!seen.has(name)) {
+        const removed = entries.get(name)
+        if (removed !== undefined) {
+          removed.tools = []
+          removed.rejected = []
+          removed.state = { status: 'unavailable', reason: '连接已释放' }
+        }
+        entries.delete(name)
+      }
     }
     connections = nextConnections
     if (ready) settleInitial()
@@ -164,6 +216,9 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
   link.onClose(onLinkClose)
 
   const onOuterAbort = (): void => {
+    for (const requestId of pendingCalls.keys()) {
+      link.send({ t: 'mcp.cancel', requestId })
+    }
     settleInitial()
     settlePendingCalls('已取消——未收到结果')
   }

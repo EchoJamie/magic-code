@@ -54,7 +54,7 @@ const pendingCommands = new WeakMap<Executor, ManagerToExecutor[]>()
 
 export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
   if (executor.run.ended !== undefined) return
-  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply' && message.t !== 'bye' && message.t !== 'mcp.sync' && message.t !== 'mcp.result') {
+  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply' && message.t !== 'bye') {
     // **普通命令帧按执行者排队**：无账本的命令（history.read / git.refresh 等）
     // ready 前送达不再静默丢弃——ready 时刻原序补发；执行者退出/收代时清空。
     if (message.t === 'cmd') {
@@ -121,7 +121,7 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
     pendingConfigures.delete(executor.gen)
     pendingCommands.delete(executor)
   }
-  function settingsToExecutor(executor: Executor, inspect = false, diagnostics?: Diagnostics): Promise<string> {
+  function settingsToExecutor(executor: Executor, diagnostics?: Diagnostics): Promise<string> {
     return new Promise((resolve, reject) => {
       if (executor.run.ended !== undefined) {
         reject(new Error('执行实例已结束，设置受理未确认；请重新读取'))
@@ -159,9 +159,7 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       })
       const message: ManagerToExecutor = diagnostics
         ? { t: 'diagnostics.sync', request, value: diagnostics }
-        : inspect
-          ? { t: 'settings.inspect', request }
-          : { t: 'settings.sync', request }
+        : { t: 'settings.sync', request }
       if (!executor.run.ready) {
         let queue = pendingSettings.get(executor)
         if (queue === undefined) {

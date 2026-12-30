@@ -152,6 +152,7 @@ export function installPlacement(ctx: ManagerContext): void {
       }
     }
     link.onMessage(message => { try { ctx.onExecutorMessage(executor, message) } catch (error) { options.log?.(`[failed] ${String(error)} @${message.t} ${JSON.stringify(message).slice(0, 200)}`); failed(error) } })
+    link.onClose(() => { ctx.mcpHost.cancelExecutorCalls(executor) })
 
     spawned.onExit((reason) => {
       executor.exited = true

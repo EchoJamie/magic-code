@@ -39,8 +39,7 @@ const MODE = process.env['FAKE_MCP_HTTP_MODE'] ?? 'ok'
 const PORT = Number(process.env['FAKE_MCP_HTTP_PORT'] ?? '0')
 const JSON_RESPONSE = MODE === 'json' || process.env['FAKE_MCP_HTTP_JSON'] === '1'
 /**
- * 每一趟请求之前先拖这么久（毫秒）——**给竞态用例一个可控的窗口**
- * （握手/发现慢下来，才有「重连在途时再点一次」「重连在途时退出」这些场面可摆）。
+ * 每一趟请求之前先拖这么久（毫秒）——给竞态用例留出可控窗口（握手/发现慢下来时测并发与退出）。
  * 不给＝不拖（既有用例一字不受影响）。
  */
 const DELAY_MS = Number(process.env['FAKE_MCP_HTTP_DELAY_MS'] ?? '0')

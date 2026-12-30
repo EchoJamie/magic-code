@@ -188,6 +188,7 @@ export type NativeWork = {
 export type NativeProjection = {
   readonly serviceInstance: string
   readonly revision: number
+  readonly mcpRevision?: number
   readonly accepting: boolean
   readonly works: readonly NativeWork[]
   readonly scheduleSummary?: import('./companion.ts').ScheduleSummary

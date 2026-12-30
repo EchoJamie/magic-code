@@ -69,7 +69,7 @@ export type ManagerOptions = {
   readonly magic: MagicHome
 
   readonly mcp?: Readonly<Record<string, McpServerConfig>> | undefined
-  /** 预检的连接上限（毫秒）——缺省＝适配器那个实现级常量；用例把它调小。 */
+  /** Engine 托管 MCP 的连接上限（毫秒）——缺省取适配器实现级常量；用例可调小。 */
   readonly mcpConnectTimeoutMs?: number | undefined
   /** 测试注入 HTTP MCP fetch。 */
   readonly mcpFetch?: import('@magic/agent-core').FetchLike | undefined
@@ -90,7 +90,7 @@ export type ManagerOptions = {
   readonly stopGraceMs?: number | undefined
   /** 停止时 TERM 之后再等多久才 KILL（毫秒）——缺省三秒；见 `STOP_KILL_MS`。 */
   readonly stopKillMs?: number | undefined
-  /** **组级保活宽限**（三期）：主+子全部空闲且无连接后，再留这一段才回收执行者。缺省 30 分钟。 */
+  /** 组级保活宽限：主+子全部空闲且无连接后，再留这一段才回收执行者。缺省 30 分钟。 */
   readonly keepAliveMs?: number | undefined
   /** 诊断——缺省不打印（**这条线上不写业务日志**）。 */
   readonly log?: ((line: string) => void) | undefined

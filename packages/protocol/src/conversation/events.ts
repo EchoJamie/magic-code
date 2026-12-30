@@ -1015,7 +1015,7 @@ export type EventDataOf = {
      * 外壳据此说一句「去哪儿配」而不是报错。
      */
     readonly servers: readonly McpCatalogRow[]
-    /** 一句话说明——只在有事要说时给（重连的结果 / 认不出的服务器名）。 */
+    /** 一句话说明——只在有事要说时给。 */
     readonly note?: string
   }
   'web.state': {
@@ -1147,7 +1147,6 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   // 外部服务器一屏同列的理由：与 `model.catalog` 同一条——它是**读出来的**
   // （状态挂在连接上、工具表是发现的结果），落库＝把同一份读数存 N 遍；
   // 且 `/mcp` 是**反复看**的动作，每按一下留一笔「问过」只会污染观测。
-  // 重连这个动作也不落库：它不产生外部效果（重放要的是「发生过什么」）。
   'mcp.catalog',
   // 计划变更同列的理由：它是**条目载账之后的一声通报**——内容本来就在条目载荷里
   // （`ToolResultPayload.plan`），落库＝把同一件事存第二遍。重放要的是「当时计划是什么」

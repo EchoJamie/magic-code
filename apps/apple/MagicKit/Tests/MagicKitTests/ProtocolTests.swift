@@ -87,16 +87,37 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
     {"t":"native.runtime.result","request":"r5","serviceInstance":"engine","canChangeData":true,
      "mcp":[
        {"server":"docs","transport":"http","state":{"status":"available"},"tools":["search"],"rejected":[]},
+       {"server":"idle-srv","transport":"stdio","state":{"status":"idle"},"tools":[],"rejected":[]},
+       {"server":"booting","transport":"http","state":{"status":"connecting"},"tools":[],"rejected":[]},
        {"server":"locked","transport":"stdio","state":{"status":"unavailable","reason":"找不到可执行文件"},
         "tools":[],"rejected":[{"tool":"bad tool","reason":"名称不合规"}]}
      ]}
     """)
     guard case let .nativeRuntimeResult(result) = response else { Issue.record("缺少运行态应答"); return }
     #expect(result.canChangeData == true)
-    #expect(result.mcp?.count == 2)
-    #expect(result.mcp?.first?.state == .available)
-    #expect(result.mcp?.last?.state == .unavailable(.init(reason: "找不到可执行文件")))
-    #expect(result.mcp?.last?.rejected == [.init(tool: "bad tool", reason: "名称不合规")])
+    #expect(result.mcp?.count == 4)
+    #expect(result.mcp?[0].state == .available)
+    #expect(result.mcp?[1].state == .idle)
+    #expect(result.mcp?[2].state == .connecting)
+    #expect(result.mcp?[3].state == .unavailable(.init(reason: "找不到可执行文件")))
+    #expect(result.mcp?[3].rejected == [.init(tool: "bad tool", reason: "名称不合规")])
+
+    let projection = try roundTrip(CompanionResponse.self, """
+    {"t":"native.projection","projection":{"serviceInstance":"engine","revision":2,"mcpRevision":7,"accepting":true,"works":[]}}
+    """)
+    guard case let .nativeProjection(projected) = projection else { Issue.record("缺少运行投影"); return }
+    #expect(projected.projection.mcpRevision == 7)
+
+    #expect(throws: (any Error).self) {
+        _ = try JSONDecoder().decode(CompanionRequest.self, from: Data("""
+        {"t":"native.runtime.reconnect","request":"r6","serviceInstance":"engine","session":"s1","gen":1,"name":"docs"}
+        """.utf8))
+    }
+    #expect(throws: (any Error).self) {
+        _ = try JSONDecoder().decode(CompanionResponse.self, from: Data("""
+        {"t":"native.runtime.result","request":"r7","serviceInstance":"engine","mcp":[{"session":"s1","gen":1,"servers":[]}]}
+        """.utf8))
+    }
 }
 
 @Test func oversizedLineDoesNotDiscardFollowingFrames() {

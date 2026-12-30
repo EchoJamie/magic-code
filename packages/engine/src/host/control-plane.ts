@@ -162,7 +162,7 @@ function reduceOnce(message: Wire): Wire | undefined {
     if (keptRuns !== undefined) {
       return { ...record, runs: keptRuns, omittedRuns: (typeof record.omittedRuns === 'number' ? record.omittedRuns : 0) + (runs.length - keptRuns.length) } as unknown as Wire
     }
-    // welcome 是握手帧——最后剥 MCP 预检目录、截拒绝原因，保证它一定能送达。
+    // welcome 是握手帧——最后剥 MCP 状态摘要、截拒绝原因，保证它一定能送达。
     if (Array.isArray(record.mcp) && record.mcp.length > 0) return { ...record, mcp: [] } as unknown as Wire
     if (typeof record.refuse === 'string') return { ...record, refuse: clipText(record.refuse, CONTROL_PREVIEW_TEXT_BYTES) } as unknown as Wire
     if (record.resume !== null && typeof record.resume === 'object') {

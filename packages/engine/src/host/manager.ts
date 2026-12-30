@@ -1267,6 +1267,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     companion: message => companion(ctx, message),
     scheduleSummary: scope => scheduleSummary(ctx, scope),
     configuration: () => ctx.configuration,
+    mcpRevision: () => ctx.mcpHost.revision(),
     evidencePaths: state.evidencePaths,
     cluster: () => cluster.getProjection(),
     applyClusterAction: action => cluster.applyAction(action),
@@ -1333,7 +1334,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     const syncTasks: Promise<unknown>[] = [mcpSyncTask]
     for (const executor of current) {
       syncTasks.push(
-        control.settings(executor, false, diagnostics).catch(error => {
+        control.settings(executor, diagnostics).catch(error => {
           if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
           if (applySeq !== configApplySeq) return
           diagnosticLog.write('warn', 'configuration.diagnostics.sync-failed', { ...identity, run: String(executor.gen) })

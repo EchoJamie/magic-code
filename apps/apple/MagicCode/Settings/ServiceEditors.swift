@@ -12,7 +12,7 @@ struct ToolPreferences: View {
     private var config: JSONValue { .object(snapshot.configuration) }
     private var servers: JSONValue { config["mcp"]["servers"] }
     private var canInspect: Bool {
-        form.store.connected && (form.store.isRemote ? form.nodeID == form.store.identity?.nodeId : form.nodeID == nil)
+        form.store.connected && (form.store.isRemote ? (form.nodeID != nil && form.nodeID == form.store.identity?.nodeId) : form.nodeID == nil)
     }
 
     var body: some View {
@@ -57,7 +57,7 @@ struct ToolPreferences: View {
                     }
                 }
             }
-            .task(id: "\(snapshot.stamp ?? "")|\(form.store.identity?.serviceInstance ?? "")") { await readRuntime() }
+            .task(id: "\(snapshot.stamp ?? "")|\(form.store.identity?.serviceInstance ?? "")|\(form.store.projection?.mcpRevision ?? -1)|\(form.refreshRevision)") { await readRuntime() }
         }
     }
 
@@ -82,14 +82,17 @@ struct ToolPreferences: View {
     }
 
     private func readRuntime() async {
-        runtimeProblem = nil
         do {
             let request: CompanionRequest = .nativeRuntimeRead(.init(request: UUID().uuidString))
             if case .nativeRuntimeResult(let response) = try await form.store.call(request) {
+                guard !Task.isCancelled else { return }
                 runtimeProblem = response.error
                 runtime = response.error == nil ? response : nil
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             runtime = nil
             runtimeProblem = error.localizedDescription
         }

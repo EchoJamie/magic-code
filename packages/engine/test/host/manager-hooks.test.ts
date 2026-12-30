@@ -69,8 +69,6 @@ function makeLifecycleCtx(options: {
   onPublish?: (executor: Executor, event: KernelEvent) => void
   onPublishBackground?: (conn: ClientConn, result: unknown) => void
   onNotify?: (session: string, kind: string, fact: string | number, detail?: string) => void
-  onRefreshMcp?: () => void
-  onControlObserve?: (executor: Executor, servers: unknown) => void
   onCollabFailed?: (session: string, reason: string) => void
   onCollabSettled?: (session: string, turn?: number) => void
   onCollabChanged?: () => void
@@ -134,10 +132,6 @@ function makeLifecycleCtx(options: {
     },
     control: {
       ready: () => {},
-      observe: (executor: Executor, servers: unknown) => {
-        events.push('control.observe')
-        options.onControlObserve?.(executor, servers)
-      },
       retire: () => {},
     },
     collaboration: {
@@ -203,9 +197,8 @@ function makeLifecycleCtx(options: {
     },
     notifyStop: async () => { events.push('notifyStop') },
     mcpHost: {
-      snapshot: () => [],
       catalog: () => [],
-      probed: () => [],
+      revision: () => 0,
       ready: async () => {},
       refreshIfStale: () => {},
       sync: async () => {},

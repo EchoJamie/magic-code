@@ -16,10 +16,11 @@ import type {
   McpServerConfig,
   McpServerSnapshot,
 } from '@magic/protocol'
-import { CONFIG_FILE_NAME, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/protocol'
+import { CONFIG_FILE_NAME, CONTROL_BACKLOG_GRACE_MS, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/protocol'
 import {
   createBunProcessPort,
   createMcpServers,
+  type McpConnection,
   type McpServers,
 } from '@magic/agent-core'
 import { configStamp, loadConfig } from '../../state/index.ts'
@@ -30,11 +31,19 @@ import type { ManagerContext } from './context.ts'
 
 const RESULT_FRAME_BUDGET = WIRE_MESSAGE_BUDGET_BYTES - 64 * 1024
 const TRUNCATE_NOTICE = '\n…（结果超过单帧上限，已截断）'
+const RESULT_RETRY_DELAY_MS = 50
+const RESULT_RETRY_MAX_ATTEMPTS = Math.ceil(CONTROL_BACKLOG_GRACE_MS / RESULT_RETRY_DELAY_MS)
+const RESULT_RETRY_MAX_QUEUE = 256
+
+export type McpHostRetryOptions = {
+  readonly delayMs?: number
+  readonly maxAttempts?: number
+  readonly maxQueue?: number
+}
 
 export type ManagerMcpHost = {
-  snapshot(): readonly McpServerSnapshot[]
   catalog(): readonly McpCatalogRow[]
-  probed(): readonly McpProbeRow[]
+  revision(): number
   ready(): Promise<void>
   refreshIfStale(): void
   sync(nextServers: Readonly<Record<string, McpServerConfig>>, nextStamp?: string | null): Promise<void>
@@ -58,40 +67,91 @@ function utf8Bytes(text: string): number {
   return Buffer.byteLength(text, 'utf8')
 }
 
-function truncateUtf8(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  if (utf8Bytes(text) <= maxBytes) return text
+function sliceSafeUtf16(text: string, end: number): string {
+  if (end <= 0) return ''
+  let safeEnd = Math.min(end, text.length)
+  if (safeEnd < text.length) {
+    const code = text.charCodeAt(safeEnd - 1)
+    if (code >= 0xd800 && code <= 0xdbff) safeEnd -= 1
+  }
+  return text.slice(0, safeEnd)
+}
+
+function truncateJsonString(text: string, maxJsonBytes: number): string {
+  if (maxJsonBytes <= 2) return ''
+  if (utf8Bytes(JSON.stringify(text)) <= maxJsonBytes) return text
   let lo = 0
   let hi = text.length
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1
-    if (utf8Bytes(text.slice(0, mid)) <= maxBytes) lo = mid
+    const candidate = sliceSafeUtf16(text, mid)
+    if (utf8Bytes(JSON.stringify(candidate)) <= maxJsonBytes) lo = mid
     else hi = mid - 1
   }
-  return text.slice(0, lo)
+  return sliceSafeUtf16(text, lo)
 }
 
-/** 防止单次工具结果序列化后超过 Unix Socket 单帧上限导致 `link.send` 拒发挂死执行者。 */
-function clampOutcome(outcome: McpCallOutcome): McpCallOutcome {
-  if (outcome.kind !== 'result') return outcome
+/** 防止单次工具结果序列化后超过 Unix Socket 单帧上限（精确计入 JSON 转义、多部件与代理对边界）。 */
+export function clampOutcome(outcome: McpCallOutcome): McpCallOutcome {
   if (utf8Bytes(JSON.stringify(outcome)) <= RESULT_FRAME_BUDGET) return outcome
-  const noticeBytes = utf8Bytes(TRUNCATE_NOTICE)
-  const parts: McpPart[] = outcome.parts.map((part) => ({ ...part }))
-  let remaining = Math.max(0, RESULT_FRAME_BUDGET - 4096)
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i]!
-    if (part.kind !== 'text' && part.kind !== 'structured') continue
-    const size = utf8Bytes(part.text)
-    if (size <= remaining) {
-      remaining -= size
+
+  if (outcome.kind === 'failed') {
+    const emptyBytes = utf8Bytes(JSON.stringify({ ...outcome, reason: '' }))
+    const noticeJsonBytes = utf8Bytes(JSON.stringify(TRUNCATE_NOTICE))
+    const allowed = Math.max(2, RESULT_FRAME_BUDGET - emptyBytes - noticeJsonBytes)
+    const candidate: McpCallOutcome = {
+      ...outcome,
+      reason: `${truncateJsonString(outcome.reason, allowed)}${TRUNCATE_NOTICE}`,
+    }
+    if (utf8Bytes(JSON.stringify(candidate)) <= RESULT_FRAME_BUDGET) return candidate
+    return { kind: 'failed', failure: outcome.failure, reason: '工具失败原因超过单帧上限，已截断' }
+  }
+
+  const noticeText = TRUNCATE_NOTICE.trimStart()
+  const noticePart: McpPart = { kind: 'text', text: noticeText }
+  const noticePartBytes = utf8Bytes(JSON.stringify(noticePart)) + 1
+  const wrapperBytes = utf8Bytes(JSON.stringify({ kind: 'result', ok: outcome.ok, parts: [] }))
+  let remaining = Math.max(0, RESULT_FRAME_BUDGET - wrapperBytes - 64)
+  const parts: McpPart[] = []
+  let truncated = false
+  let endsWithNotice = false
+
+  for (const part of outcome.parts) {
+    const fullBytes = utf8Bytes(JSON.stringify(part)) + 1
+    if (fullBytes <= remaining) {
+      parts.push(part)
+      remaining -= fullBytes
       continue
     }
-    const allowed = Math.max(0, remaining - noticeBytes)
-    const clipped = `${truncateUtf8(part.text, allowed)}${TRUNCATE_NOTICE}`
-    parts[i] = part.kind === 'text' ? { kind: 'text', text: clipped } : { kind: 'structured', text: clipped }
-    remaining = 0
+    truncated = true
+    if (part.kind === 'text' || part.kind === 'structured') {
+      const emptyPartBytes = utf8Bytes(JSON.stringify({ kind: part.kind, text: '' })) + 1
+      const allowedTextJsonBytes = remaining - emptyPartBytes - utf8Bytes(JSON.stringify(TRUNCATE_NOTICE))
+      if (allowedTextJsonBytes >= 2) {
+        const clipped = `${truncateJsonString(part.text, allowedTextJsonBytes)}${TRUNCATE_NOTICE}`
+        const nextPart: McpPart = part.kind === 'text' ? { kind: 'text', text: clipped } : { kind: 'structured', text: clipped }
+        const nextBytes = utf8Bytes(JSON.stringify(nextPart)) + 1
+        if (nextBytes <= remaining) {
+          parts.push(nextPart)
+          remaining -= nextBytes
+          endsWithNotice = true
+        }
+      }
+    }
+    break
   }
-  return { kind: 'result', ok: outcome.ok, parts }
+
+  if (truncated && !endsWithNotice) {
+    if (noticePartBytes <= remaining || parts.length === 0) {
+      parts.push(noticePart)
+    } else {
+      parts[parts.length - 1] = noticePart
+    }
+  }
+
+  const finalOutcome: McpCallOutcome = { kind: 'result', ok: outcome.ok, parts }
+  if (utf8Bytes(JSON.stringify(finalOutcome)) <= RESULT_FRAME_BUDGET) return finalOutcome
+  return { kind: 'result', ok: outcome.ok, parts: [noticePart] }
 }
 
 function canonicalMcpConfig(config: McpServerConfig): string {
@@ -128,7 +188,14 @@ function configSignature(servers: Readonly<Record<string, McpServerConfig>>): st
   )
 }
 
-export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfig): ManagerMcpHost {
+export function installMcpHost(
+  ctx: ManagerContext,
+  initial: InitialMcpHostConfig,
+  retryOptions?: McpHostRetryOptions,
+): ManagerMcpHost {
+  const retryDelayMs = retryOptions?.delayMs ?? RESULT_RETRY_DELAY_MS
+  const maxRetryAttempts = retryOptions?.maxAttempts ?? RESULT_RETRY_MAX_ATTEMPTS
+  const maxRetryQueue = retryOptions?.maxQueue ?? RESULT_RETRY_MAX_QUEUE
   const { options, executors, connections, now } = ctx
   const { clients } = connections
   const configPath = `${options.magic.base}/${CONFIG_FILE_NAME}`
@@ -138,19 +205,47 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
   let servers: McpServers | undefined
   let hostNetwork: WorkEnvironment | undefined
   let hostEnv: Readonly<Record<string, string>> | undefined
+  let readyEpoch = 0
   let readyPromise: Promise<void> = Promise.resolve()
-  let configuredStamp: string | null = initial.stamp
-  let configuredSig = configSignature(initial.servers)
+  let activeSync: Promise<void> = Promise.resolve()
+  let desiredStamp: string | null = initial.stamp
+  let desiredSig = configSignature(initial.servers)
   let hasDiskOverride = false
   let shuttingDown = false
   let lastBroadcastBlankSig = ''
   let lastSnapshotSig = ''
+  let mcpRev = 0
   let initialReady = Object.keys(initial.servers).length === 0
+  const connAppliedGens = new WeakMap<McpConnection, number>()
+  const connConfigSigs = new WeakMap<McpConnection, string>()
+  const desiredConfigSigs = new Map<string, string>()
+  let nextServerGen = 1
+  const updateDesiredConfigSigs = (nextServers: Readonly<Record<string, McpServerConfig>>): void => {
+    desiredConfigSigs.clear()
+    for (const [name, cfg] of Object.entries(nextServers)) {
+      desiredConfigSigs.set(name, canonicalMcpConfig(cfg))
+    }
+  }
+  updateDesiredConfigSigs(initial.servers)
 
   const inFlightCalls = new Map<string, { readonly executor: Executor; readonly controller: AbortController }>()
+  type PendingFallback = { readonly requestId: string; readonly outcome: McpCallOutcome; attempts: number }
+  const pendingFallbacks = new Map<Executor, PendingFallback[]>()
+  const fallbackTimers = new Map<Executor, ReturnType<typeof setTimeout>>()
+  const dirtySyncAttempts = new Map<Executor, number>()
 
   const isLiveExecutor = (executor: Executor): boolean =>
     !executor.exited && !executor.run.stopping && executor.run.ended === undefined
+
+  const clearFallbackQueue = (executor: Executor): void => {
+    const timer = fallbackTimers.get(executor)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      fallbackTimers.delete(executor)
+    }
+    pendingFallbacks.delete(executor)
+    dirtySyncAttempts.delete(executor)
+  }
 
   const snapshot = (): readonly McpServerSnapshot[] => {
     if (servers === undefined) return []
@@ -164,6 +259,7 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
         parameters: tool.parameters,
       })),
       rejected: conn.rejected,
+      generation: connAppliedGens.get(conn) ?? 0,
     }))
   }
 
@@ -187,9 +283,75 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
     }))
   }
 
+  const failExecutorBacklog = (executor: Executor, reason: string): void => {
+    executor.diagnostic?.('error', 'mcp.ipc.backlog_exceeded', { reason })
+    cancelExecutorCalls(executor)
+    if (!executor.exited && executor.run.ended === undefined) {
+      executor.run.stopping = true
+      executor.run.reclaimNote ??= reason
+      void ctx.runStops?.escalateStop?.(executor)
+    }
+    executor.link.close()
+  }
+
+  const recordSyncFailure = (executor: Executor): void => {
+    const nextAttempts = (dirtySyncAttempts.get(executor) ?? 0) + 1
+    if (nextAttempts === 1) {
+      executor.diagnostic?.('warn', 'mcp.sync.deferred', { attempts: nextAttempts })
+    }
+    if (nextAttempts >= maxRetryAttempts) {
+      dirtySyncAttempts.delete(executor)
+      executor.diagnostic?.('warn', 'mcp.sync.dropped', {
+        attempts: nextAttempts,
+        closed: executor.link.closed,
+      })
+      return
+    }
+    dirtySyncAttempts.set(executor, nextAttempts)
+    scheduleFallbackRetry(executor)
+  }
+
   const pushSnapshotTo = (executor: Executor): void => {
     if (shuttingDown || !isLiveExecutor(executor)) return
-    executor.link.send({ t: 'mcp.sync', servers: snapshot(), ready: initialReady })
+    const sent = executor.link.send({ t: 'mcp.sync', servers: snapshot(), ready: initialReady })
+    if (sent) dirtySyncAttempts.delete(executor)
+    else recordSyncFailure(executor)
+  }
+
+  const scheduleFallbackRetry = (executor: Executor): void => {
+    if (fallbackTimers.has(executor) || shuttingDown || executor.exited || executor.run.ended !== undefined || executor.link.closed) {
+      return
+    }
+    const timer = setTimeout(() => {
+      fallbackTimers.delete(executor)
+      if (shuttingDown || executor.exited || executor.run.ended !== undefined || executor.link.closed) {
+        clearFallbackQueue(executor)
+        return
+      }
+      const queue = pendingFallbacks.get(executor)
+      if (queue !== undefined) {
+        while (queue.length > 0) {
+          const item = queue[0]!
+          if (executor.link.send({ t: 'mcp.result', requestId: item.requestId, outcome: item.outcome })) {
+            queue.shift()
+            continue
+          }
+          item.attempts += 1
+          if (item.attempts >= maxRetryAttempts) {
+            failExecutorBacklog(executor, 'MCP 工具结果 IPC 重试超过上限，终止背压执行者')
+            return
+          }
+          scheduleFallbackRetry(executor)
+          return
+        }
+        pendingFallbacks.delete(executor)
+      }
+      if (dirtySyncAttempts.has(executor) && isLiveExecutor(executor)) {
+        pushSnapshotTo(executor)
+      }
+    }, retryDelayMs)
+    timer.unref?.()
+    fallbackTimers.set(executor, timer)
   }
 
   const broadcastUpdate = (): void => {
@@ -201,18 +363,26 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
 
     const snap = snapshot()
     const nextSnapSig = JSON.stringify({ ready: initialReady, servers: snap })
-    if (nextSnapSig !== lastSnapshotSig) {
+    let changed = false
+    const snapshotChanged = nextSnapSig !== lastSnapshotSig
+    if (snapshotChanged) {
       lastSnapshotSig = nextSnapSig
-      for (const executor of executors) {
-        if (isLiveExecutor(executor)) {
-          executor.link.send({ t: 'mcp.sync', servers: snap, ready: initialReady })
-        }
+      changed = true
+    }
+    for (const executor of executors) {
+      if (!isLiveExecutor(executor)) continue
+      if (!snapshotChanged && !dirtySyncAttempts.has(executor)) continue
+      if (executor.link.send({ t: 'mcp.sync', servers: snap, ready: initialReady })) {
+        dirtySyncAttempts.delete(executor)
+      } else {
+        recordSyncFailure(executor)
       }
     }
 
     const nextBlankSig = JSON.stringify(nextCatalog)
     if (nextBlankSig !== lastBroadcastBlankSig) {
       lastBroadcastBlankSig = nextBlankSig
+      changed = true
       const at = now()
       for (const conn of clients.values()) {
         if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
@@ -233,7 +403,10 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
       }
     }
 
-    ctx.native.changed()
+    if (changed) {
+      mcpRev += 1
+      ctx.native.changed()
+    }
   }
 
   const ensureHostNetwork = (): { readonly env: Readonly<Record<string, string>>; readonly fetch?: typeof globalThis.fetch } => {
@@ -264,6 +437,10 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
       ...(lifecycle?.backoffBaseMs === undefined ? {} : { backoffBaseMs: lifecycle.backoffBaseMs }),
       ...(lifecycle?.backoffMaxMs === undefined ? {} : { backoffMaxMs: lifecycle.backoffMaxMs }),
       onChange: broadcastUpdate,
+      onConnectionCreated: (conn, cfg) => {
+        connAppliedGens.set(conn, nextServerGen++)
+        connConfigSigs.set(conn, canonicalMcpConfig(cfg))
+      },
     })
     return created
   }
@@ -271,13 +448,14 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
   const initialHasServers = Object.keys(initial.servers).length > 0
   if (initialHasServers) {
     servers = createServersInstance(initial.servers)
+    const epoch = ++readyEpoch
     readyPromise = servers.ready().then(
       () => {
-        initialReady = true
+        if (readyEpoch === epoch) initialReady = true
         broadcastUpdate()
       },
       () => {
-        initialReady = true
+        if (readyEpoch === epoch) initialReady = true
         broadcastUpdate()
       },
     )
@@ -293,49 +471,87 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
     lastSnapshotSig = JSON.stringify({ ready: initialReady, servers: [] })
   }
 
-  const sync = async (
+  const sync = (
     nextServers: Readonly<Record<string, McpServerConfig>>,
     nextStamp?: string | null,
   ): Promise<void> => {
-    if (shuttingDown) return
+    if (shuttingDown) return Promise.resolve()
+    // 启动显式注入 options.mcp 且磁盘指纹未变时保留注入值，避免 watchConfig 首帧覆写。
+    if (initial.injected && !hasDiskOverride && nextStamp !== undefined && nextStamp === initial.stamp) {
+      return activeSync
+    }
     if (nextStamp !== undefined) {
-      configuredStamp = nextStamp
+      desiredStamp = nextStamp
       hasDiskOverride = true
     }
     const nextSig = configSignature(nextServers)
-    if (nextSig === configuredSig && (servers !== undefined || Object.keys(nextServers).length === 0)) {
-      return
+    if (nextSig === desiredSig && (servers !== undefined || Object.keys(nextServers).length === 0)) {
+      return activeSync
     }
-    configuredSig = nextSig
+    desiredSig = nextSig
+    updateDesiredConfigSigs(nextServers)
 
-    if (servers === undefined) {
-      if (Object.keys(nextServers).length === 0) {
-        initialReady = true
-        broadcastUpdate()
+    const runSync = async (): Promise<void> => {
+      if (shuttingDown) return
+      if (servers === undefined) {
+        if (Object.keys(nextServers).length === 0) {
+          initialReady = true
+          broadcastUpdate()
+          return
+        }
+        initialReady = false
+        const epoch = ++readyEpoch
+        let initPromise: Promise<void>
+        try {
+          servers = createServersInstance(nextServers)
+          initPromise = servers.ready()
+        } catch (error) {
+          if (readyEpoch === epoch) initialReady = true
+          broadcastUpdate()
+          throw error
+        }
+        readyPromise = initPromise.catch(() => undefined)
+        try {
+          await initPromise
+        } finally {
+          // 若初始化期间已有后续 sync 接管并推进 readyEpoch，由最新 sync 收尾后再放行 ready。
+          if (readyEpoch === epoch) initialReady = true
+          broadcastUpdate()
+        }
         return
       }
-      initialReady = false
-      servers = createServersInstance(nextServers)
-      readyPromise = servers.ready()
+      // 直接交给 McpServers.sync 串行合并并立即中止被取代的慢握手，不可在外层排队阻塞。
+      const epoch = ++readyEpoch
+      const syncPromise = servers.sync(nextServers)
+      readyPromise = syncPromise.catch(() => undefined)
       try {
-        await readyPromise
+        await syncPromise
       } finally {
-        initialReady = true
+        if (readyEpoch === epoch) initialReady = true
+        broadcastUpdate()
       }
-      broadcastUpdate()
-      return
     }
-
-    await servers.sync(nextServers)
-    broadcastUpdate()
+    const flight = runSync()
+    const tracked = flight.catch(() => undefined)
+    activeSync = tracked
+    void tracked.finally(() => {
+      if (activeSync === tracked) activeSync = Promise.resolve()
+    })
+    return flight
   }
 
   const syncFromDiskIfChanged = async (): Promise<void> => {
     if (shuttingDown) return
     const stamp = configStamp(configPath)
-    if (stamp === configuredStamp) return
+    if (stamp === desiredStamp) {
+      await activeSync
+      return
+    }
     // 启动显式注入 options.mcp 且磁盘指纹尚未变化时保留注入值；一旦变化即切换为磁盘权威。
-    if (initial.injected && !hasDiskOverride && stamp === initial.stamp) return
+    if (initial.injected && !hasDiskOverride && stamp === initial.stamp) {
+      await activeSync
+      return
+    }
     try {
       const loaded = loadConfig({ magic: options.magic })
       await sync(loaded.config.mcp?.servers ?? {}, loaded.stamp ?? null)
@@ -344,13 +560,40 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
     }
   }
 
+  let shutdownPromise: Promise<void> | undefined
+
   const handleExecutorCall = (executor: Executor, msg: Extract<ExecutorToManager, { t: 'mcp.call' }>): void => {
+    const callKey = `${executor.gen}:${msg.requestId}`
     const sendResult = (outcome: McpCallOutcome): void => {
-      if (executor.exited || executor.run.ended !== undefined) return
-      executor.link.send({ t: 'mcp.result', requestId: msg.requestId, outcome: clampOutcome(outcome) })
+      if (shuttingDown || executor.exited || executor.run.ended !== undefined || executor.link.closed) return
+      const sent = executor.link.send({ t: 'mcp.result', requestId: msg.requestId, outcome: clampOutcome(outcome) })
+      if (sent) return
+      const fallback: McpCallOutcome = {
+        kind: 'failed',
+        failure: 'unreachable',
+        reason: 'MCP 工具结果未能经 IPC 送达执行者（单帧超限或通道背压）',
+      }
+      if (executor.link.send({ t: 'mcp.result', requestId: msg.requestId, outcome: fallback })) return
+      let queue = pendingFallbacks.get(executor)
+      if (queue === undefined) {
+        queue = []
+        pendingFallbacks.set(executor, queue)
+      }
+      if (queue.length >= maxRetryQueue) {
+        failExecutorBacklog(executor, 'MCP 工具结果背压队列已满，终止背压执行者')
+        return
+      }
+      queue.push({ requestId: msg.requestId, outcome: fallback, attempts: 1 })
+      scheduleFallbackRetry(executor)
     }
     if (shuttingDown) {
-      sendResult({ kind: 'failed', failure: 'not-sent', reason: 'Engine 正在停止' })
+      if (!executor.exited && executor.run.ended === undefined && !executor.link.closed) {
+        executor.link.send({
+          t: 'mcp.result',
+          requestId: msg.requestId,
+          outcome: { kind: 'failed', failure: 'not-sent', reason: 'Engine 正在停止' },
+        })
+      }
       return
     }
     const connection = servers?.connections.find((conn) => conn.server === msg.server)
@@ -358,19 +601,30 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
       sendResult({ kind: 'failed', failure: 'not-sent', reason: `没有配这一台：「${msg.server}」` })
       return
     }
+    const appliedGen = connAppliedGens.get(connection) ?? 0
+    const appliedSig = connConfigSigs.get(connection)
+    const desiredSig = desiredConfigSigs.get(msg.server)
+    if (
+      (msg.generation !== undefined && msg.generation !== appliedGen)
+      || desiredSig === undefined
+      || (appliedSig !== undefined && appliedSig !== desiredSig)
+    ) {
+      sendResult({ kind: 'failed', failure: 'not-sent', reason: '服务器配置已变更，请基于最新工具表重新调用' })
+      return
+    }
     const controller = new AbortController()
     const entry = { executor, controller }
-    inFlightCalls.set(msg.requestId, entry)
+    inFlightCalls.set(callKey, entry)
     void connection.call(msg.tool, msg.args, {
       signal: controller.signal,
       ...(msg.timeoutMs === undefined ? {} : { timeoutMs: msg.timeoutMs }),
     }).then(
       (outcome) => {
-        if (inFlightCalls.get(msg.requestId) === entry) inFlightCalls.delete(msg.requestId)
+        if (inFlightCalls.get(callKey) === entry) inFlightCalls.delete(callKey)
         sendResult(outcome)
       },
       (error) => {
-        if (inFlightCalls.get(msg.requestId) === entry) inFlightCalls.delete(msg.requestId)
+        if (inFlightCalls.get(callKey) === entry) inFlightCalls.delete(callKey)
         sendResult({
           kind: 'failed',
           failure: 'unreachable',
@@ -381,7 +635,7 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
   }
 
   const handleExecutorCancel = (executor: Executor, requestId: string): void => {
-    const entry = inFlightCalls.get(requestId)
+    const entry = inFlightCalls.get(`${executor.gen}:${requestId}`)
     if (entry === undefined || entry.executor !== executor) return
     entry.controller.abort()
   }
@@ -390,37 +644,45 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
     if (shuttingDown) return
     void (async () => {
       await syncFromDiskIfChanged()
-      await readyPromise.catch(() => undefined)
+      await Promise.all([readyPromise.catch(() => undefined), activeSync])
       servers?.refreshIfStale()
       pushSnapshotTo(executor)
     })()
   }
 
   const cancelExecutorCalls = (executor: Executor): void => {
-    for (const [requestId, entry] of inFlightCalls) {
+    clearFallbackQueue(executor)
+    for (const [callKey, entry] of inFlightCalls) {
       if (entry.executor !== executor) continue
-      inFlightCalls.delete(requestId)
+      inFlightCalls.delete(callKey)
       entry.controller.abort()
     }
   }
 
-  const shutdown = async (): Promise<void> => {
-    if (shuttingDown) return
-    shuttingDown = true
-    lifetime.abort()
-    for (const entry of inFlightCalls.values()) {
-      entry.controller.abort()
-    }
-    inFlightCalls.clear()
-    await servers?.shutdown().catch(() => undefined)
-    await hostNetwork?.close().catch(() => undefined)
+  const shutdown = (): Promise<void> => {
+    shutdownPromise ??= (async () => {
+      shuttingDown = true
+      lifetime.abort()
+      for (const timer of fallbackTimers.values()) {
+        clearTimeout(timer)
+      }
+      fallbackTimers.clear()
+      pendingFallbacks.clear()
+      dirtySyncAttempts.clear()
+      for (const entry of inFlightCalls.values()) {
+        entry.controller.abort()
+      }
+      inFlightCalls.clear()
+      await servers?.shutdown().catch(() => undefined)
+      await hostNetwork?.close().catch(() => undefined)
+    })()
+    return shutdownPromise
   }
 
   return {
-    snapshot,
     catalog,
-    probed,
-    ready: () => readyPromise,
+    revision: () => mcpRev,
+    ready: () => Promise.all([readyPromise, activeSync]).then(() => undefined),
     refreshIfStale: () => {
       servers?.refreshIfStale()
     },

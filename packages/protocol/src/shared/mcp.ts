@@ -246,6 +246,8 @@ export type McpServerSnapshot = {
   readonly state: McpConnectionState
   readonly tools: readonly McpToolDescriptor[]
   readonly rejected: readonly McpToolRejection[]
+  /** 服务器配置代次；同名服务器变更配置时递增，供 Proxy 替换条目并拒发旧绑定闭包。 */
+  readonly generation?: number
 }
 
 /**

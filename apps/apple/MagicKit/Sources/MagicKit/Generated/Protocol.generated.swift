@@ -3862,15 +3862,17 @@ public struct ClusterProjection: Codable, Hashable, Sendable {
 public struct NativeProjection: Codable, Hashable, Sendable {
     public var serviceInstance: String
     public var revision: Double
+    public var mcpRevision: Double?
     public var accepting: Bool
     public var works: [NativeWork]
     public var scheduleSummary: ScheduleSummary?
     public var configuration: NativeProjectionConfiguration?
     public var evidencePaths: [String]?
     public var cluster: ClusterProjection?
-    public init(serviceInstance: String, revision: Double, accepting: Bool, works: [NativeWork], scheduleSummary: ScheduleSummary? = nil, configuration: NativeProjectionConfiguration? = nil, evidencePaths: [String]? = nil, cluster: ClusterProjection? = nil) {
+    public init(serviceInstance: String, revision: Double, mcpRevision: Double? = nil, accepting: Bool, works: [NativeWork], scheduleSummary: ScheduleSummary? = nil, configuration: NativeProjectionConfiguration? = nil, evidencePaths: [String]? = nil, cluster: ClusterProjection? = nil) {
         self.serviceInstance = serviceInstance
         self.revision = revision
+        self.mcpRevision = mcpRevision
         self.accepting = accepting
         self.works = works
         self.scheduleSummary = scheduleSummary

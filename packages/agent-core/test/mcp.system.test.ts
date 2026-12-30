@@ -697,35 +697,76 @@ describe('生命周期并发与退出竞态', () => {
   })
 
   test('自动恢复在途或起手在途时退出不写回可用且不超发会话', async () => {
-    const recoverSrv = await serveHttp('ok', undefined, { delayMs: 300 })
+    const recoverSrv = await serveHttp('ok', undefined, { delayMs: 250 })
     const c1 = await connectHttp({ url: recoverSrv.url }, { connectTimeoutMs: 6_000 })
-    expect(await c1.call('drop', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
-    await waitState(c1, 'unavailable')
-    const recovering = c1.call('echo', { text: 'after-drop' })
-    await waitMs(100)
-    await c1.close()
-    const recoveredOutcome = await recovering
-    await waitMs(400)
-    expect(recoveredOutcome.kind).toBe('failed')
-    expect(c1.state.status).toBe('unavailable')
-    expect(c1.tools()).toEqual([])
-    expect(await c1.call('echo', { text: 'after-close' })).toMatchObject({ kind: 'failed', failure: 'not-sent' })
-    const t1 = sessionTally(recoverSrv.log)
-    expect(t1.opened).toBe(2)
-    expect(t1.closed).toBeLessThanOrEqual(1)
+    try {
+      expect(await c1.call('drop', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
+      await waitState(c1, 'unavailable')
+      const recovering = c1.call('echo', { text: 'after-drop' })
+      // 确定性等待第 2 条会话已建立且客户端发出携带该 sessionId 的后续请求，确保 DELETE 路径可观察且精确闭合。
+      const waitSecondSessionRequest = async (): Promise<void> => {
+        const deadlineAt = Date.now() + 5_000
+        while (Date.now() < deadlineAt) {
+          if (existsSync(recoverSrv.log)) {
+            const rows = readFileSync(recoverSrv.log, 'utf8')
+              .split('\n')
+              .filter((line) => line.trim() !== '')
+              .map((line) => JSON.parse(line) as { readonly kind?: string; readonly op?: string; readonly id?: string; readonly session?: string | null })
+            const openedIds = rows.filter((row) => row.kind === 'session' && row.op === 'open' && typeof row.id === 'string').map((row) => row.id!)
+            if (openedIds.length >= 2 && rows.some((row) => row.kind === 'http' && row.session === openedIds[1])) {
+              return
+            }
+          }
+          await waitMs(15)
+        }
+        throw new Error('timeout waiting for second session request')
+      }
+      await waitSecondSessionRequest()
+      await c1.close()
+      const recoveredOutcome = await recovering
+      expect(recoveredOutcome.kind).toBe('failed')
+      expect(c1.state.status).toBe('unavailable')
+      expect(c1.tools()).toEqual([])
+      expect(await c1.call('echo', { text: 'after-close' })).toMatchObject({ kind: 'failed', failure: 'not-sent' })
+      const t1 = sessionTally(recoverSrv.log)
+      expect(t1).toEqual({ opened: 2, closed: 1 })
+    } finally {
+      await c1.close()
+    }
 
     const startSrv = await serveHttp('ok', undefined, { delayMs: 300 })
     const c2 = createHttpConnection({ server: 'x', config: { url: startSrv.url }, connectTimeoutMs: 6_000 })
     const starting = c2.start()
-    await waitMs(100)
-    await c2.close()
-    await starting
-    await waitMs(400)
-    expect(c2.state).toEqual({ status: 'unavailable', reason: '连接已释放' })
-    expect(c2.tools()).toEqual([])
-    const t2 = sessionTally(startSrv.log)
-    expect(t2.opened).toBe(1)
-    expect(t2.closed).toBe(0)
+    try {
+      // 确定性等待客户端拿到 sessionId 并发出携带该 sessionId 的后续请求，确保 close() 必定触发 DELETE 并闭合。
+      const waitFirstSessionRequest = async (): Promise<void> => {
+        const deadlineAt = Date.now() + 5_000
+        while (Date.now() < deadlineAt) {
+          if (existsSync(startSrv.log)) {
+            const rows = readFileSync(startSrv.log, 'utf8')
+              .split('\n')
+              .filter((line) => line.trim() !== '')
+              .map((line) => JSON.parse(line) as { readonly kind?: string; readonly op?: string; readonly id?: string; readonly session?: string | null })
+            const openedIds = rows.filter((row) => row.kind === 'session' && row.op === 'open' && typeof row.id === 'string').map((row) => row.id!)
+            if (openedIds.length >= 1 && rows.some((row) => row.kind === 'http' && row.session === openedIds[0])) {
+              return
+            }
+          }
+          await waitMs(15)
+        }
+        throw new Error('timeout waiting for first session request')
+      }
+      await waitFirstSessionRequest()
+      await c2.close()
+      await starting
+      expect(c2.state).toEqual({ status: 'unavailable', reason: '连接已释放' })
+      expect(c2.tools()).toEqual([])
+      const t2 = sessionTally(startSrv.log)
+      expect(t2).toEqual({ opened: 1, closed: 1 })
+    } finally {
+      await c2.close()
+      await starting
+    }
   })
 
   test('stdio 空闲回收释放子进程并保留工具目录，下次调用按需拉起新进程', async () => {

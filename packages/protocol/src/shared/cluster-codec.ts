@@ -71,7 +71,6 @@ const CLUSTER_RPC_METHODS: readonly ClusterRpcMethod[] = [
   'native.memory.source',
   'native.question.answer',
   'native.goal.toggle',
-  'native.runtime.read',
 ]
 
 const CLUSTER_STREAM_KINDS: readonly ClusterStreamKind[] = ['client', 'observer']

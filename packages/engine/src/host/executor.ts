@@ -34,11 +34,7 @@ import type {
 /** 瞬时类不落库（契约 `TRANSIENT_EVENT_KINDS`）——持久事件计数按它排除。 */
 const TRANSIENT: ReadonlySet<EventKind> = new Set(TRANSIENT_EVENT_KINDS)
 
-/**
- * **执行者常驻**（三期 · docker 化）：进程的生命周期归**管理者**——连接在、运行中、
- * 或组级保活宽限未到，就活着；收尾由管理者的 `bye` / SIGKILL 兜底驱动（见
- * `manager.ts` 的保活规则与 `stopping.ts` 的升级链）。本进程不再「闲半秒自杀」。
- */
+/** 执行者常驻：进程的生命周期归管理者，收尾由 `bye` / SIGKILL 驱动。 */
 
 /**
  * **接回快照里那份流式正文带多大**（字符）——见 `liveOf` 的注。
@@ -261,6 +257,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       link.send({ t: 'done', why: result.reason })
       await assembly.shutdown()
       assembly.close()
+      await proxyMcp?.shutdown().catch(() => undefined)
       await ownedNetwork?.close().catch(() => undefined)
       link.close()
       return { kind: 'failed', reason: result.reason }
@@ -548,8 +545,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         return
       }
 
-      case 'settings.inspect':
-        link.send({ t: 'settings.synced', request: message.request }); return
       case 'diagnostics.sync':
         if (!validDiagnosticsChange(message.value)) { link.send({ t: 'settings.synced', request: message.request, error: '诊断设置无效' }); return }
         diagnosticLog?.setLevel(message.value.logLevel)
@@ -641,20 +636,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       if (closing) return
       assembly.shell.send({ type: 'background.list' })
       if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
-      const initialMcp = assembly.mcpServers()
-      if (initialMcp.length > 0) {
-        link.send({
-          t: 'ev',
-          event: {
-            id: 0,
-            session: options.session ?? '',
-            turn: null,
-            at: Date.now(),
-            kind: 'mcp.catalog',
-            data: { servers: initialMcp },
-          },
-        })
-      }
       link.send({ t: 'ready' } satisfies ExecutorToManager)
     })()
     try { await initialization }

@@ -102,6 +102,7 @@ export type NativeServerOptions = {
   readonly sessions: (query: Extract<NativeRequest, { t: 'native.sessions' }>) => ReturnType<NativeRemoteRouter['sessions']>
   readonly manage: (item: SessionManagement) => SessionManagementResult
   readonly configuration?: () => NativeProjection['configuration']
+  readonly mcpRevision?: () => number
   /** 证据目录路径列表（仅路径不含正文）——设置页「复制路径/Finder 打开」的取材。 */
   readonly evidencePaths?: () => readonly string[]
   readonly engineStop?: (request: string, idleOnly: boolean) => Promise<void>
@@ -127,7 +128,7 @@ export function createNativeServer(options: NativeServerOptions) {
   let clusterDirty = false
   let closed = false
   let snapshots: Promise<unknown> = Promise.resolve()
-  const runtimeRequests = new Map<Link, Map<string, { signature: string; result: Promise<NativeResponse> }>>()
+  const runtimeRequests = new Map<Link, Map<string, Promise<NativeResponse>>>()
   const engineStops = new Map<string, { signature: string; result: Promise<NativeResponse> }>()
   const stops = new Map<string, {
     readonly session: string; readonly gen: number; readonly service: string; readonly nodeId?: ClusterNodeId; readonly targetServiceInstance?: string; readonly links: Set<Link>
@@ -142,6 +143,7 @@ export function createNativeServer(options: NativeServerOptions) {
       works: await readWorks(),
       scheduleSummary: options.scheduleSummary?.(scope),
       ...(options.configuration ? { configuration: options.configuration() } : {}),
+      ...(options.mcpRevision ? { mcpRevision: options.mcpRevision() } : {}),
       ...(options.evidencePaths ? { evidencePaths: options.evidencePaths() } : {}),
       ...(scope === 'all' && options.cluster ? { cluster: options.cluster() } : {}),
     }
@@ -289,13 +291,11 @@ export function createNativeServer(options: NativeServerOptions) {
           if (closed || !options.accepting()) {
             link.send(failure('Engine 已重启或正在停止，请刷新状态')); break
           }
-          const owned = runtimeRequests.get(link) ?? new Map<string, { signature: string; result: Promise<NativeResponse> }>()
+          const owned = runtimeRequests.get(link) ?? new Map<string, Promise<NativeResponse>>()
           runtimeRequests.set(link, owned)
-          const signature = JSON.stringify(message)
           const previous = owned.get(message.request)
           if (previous !== undefined) {
-            if (previous.signature !== signature) link.send(failure('请求标识已用于另一动作'))
-            else void previous.result.then(result => { if (!link.closed) link.send(result) })
+            void previous.then(result => { if (!link.closed) link.send(result) })
             break
           }
           const result = (async (): Promise<NativeResponse> => {
@@ -304,11 +304,11 @@ export function createNativeServer(options: NativeServerOptions) {
               return { ...target, ...await options.runtime.read() }
             } catch (error) { return failure(error instanceof Error ? error.message : String(error)) }
           })()
-          owned.set(message.request, { signature, result })
+          owned.set(message.request, result)
           void result.then(response => { if (!link.closed) link.send(response) })
           // 落定即摘除：去重只服务在途窗口，避免长驻连接下按请求数无界增长。
           void result.finally(() => {
-            if (owned.get(message.request)?.result === result) {
+            if (owned.get(message.request) === result) {
               owned.delete(message.request)
               if (owned.size === 0 && runtimeRequests.get(link) === owned) runtimeRequests.delete(link)
             }

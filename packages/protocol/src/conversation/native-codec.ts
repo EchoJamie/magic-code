@@ -117,7 +117,7 @@ function work(v: unknown): boolean {
     v.workGraph === undefined && v.pendingDeliveries === undefined
 }
 function projection(v: unknown): boolean {
-  return object(v) && string(v.serviceInstance) && integer(v.revision) && boolean(v.accepting) &&
+  return object(v) && string(v.serviceInstance) && integer(v.revision) && optional(v.mcpRevision, integer) && boolean(v.accepting) &&
     Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.error, string) && c.preferencesStamp === undefined) &&
     optional(v.evidencePaths, strings) && optional(v.cluster, isClusterProjection)
 }

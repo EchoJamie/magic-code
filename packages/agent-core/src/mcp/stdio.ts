@@ -16,10 +16,10 @@
  * 4. **起手有界**——连不上 / 不应答的服务器不能把启动拖住（`MCP_CONNECT_TIMEOUT_MS`）。
  */
 
-import { McpError } from '@modelcontextprotocol/sdk/types.js'
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import type { McpStdioConfig } from '@magic/protocol'
 import type { McpConnection, ProcessLedger } from '../ports.ts'
-import { createConnection, GuardError } from './connection.ts'
+import { createConnection, GuardError, type TimerDriver } from './connection.ts'
 import type { OwnedTransport } from './connection.ts'
 import { createOwnedStdioTransport } from './stdio-transport.ts'
 
@@ -42,6 +42,7 @@ export type StdioConnectionOptions = {
   readonly backoffBaseMs?: number
   readonly backoffMaxMs?: number
   readonly now?: () => number
+  readonly timers?: TimerDriver
   readonly onChange?: () => void
   /** **归属账**——这一条连接起来的进程组记它一笔（见 `OwnedStdioOptions.ledger`）。 */
   readonly ledger?: ProcessLedger | undefined
@@ -66,6 +67,7 @@ export function createStdioConnection(options: StdioConnectionOptions): StdioCon
     ...(options.backoffBaseMs === undefined ? {} : { backoffBaseMs: options.backoffBaseMs }),
     ...(options.backoffMaxMs === undefined ? {} : { backoffMaxMs: options.backoffMaxMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.timers === undefined ? {} : { timers: options.timers }),
     ...(options.onChange === undefined ? {} : { onChange: options.onChange }),
     driver: {
       kind: 'stdio',
@@ -86,31 +88,32 @@ export function createStdioConnection(options: StdioConnectionOptions): StdioCon
   })
 }
 
-/** 仅无执行权限或协议级硬拒视作硬错；ENOENT 允许用户后续补装命令后随退避自动恢复。 */
+/** 无执行权限、非可执行文件、协议版本不兼容或协议级硬拒视作硬错；ENOENT、启动期崩溃及内部超时允许随退避自动恢复。 */
 function isHardStartupError(error: unknown): boolean {
   const code = (error as { readonly code?: unknown } | null)?.code
-  if (code === 'EACCES') return true
-  return error instanceof McpError
+  if (code === 'EACCES' || code === 'EISDIR' || code === 'ENOEXEC') return true
+  if (error instanceof McpError) {
+    return error.code !== ErrorCode.ConnectionClosed && error.code !== ErrorCode.RequestTimeout
+  }
+  return error instanceof Error && error.message.includes('protocol version is not supported:')
 }
 
 /**
- * **起不来**那句缘由——**说人话**（这一句会上屏：开屏回执与 `magic doctor` 都读它）。
+ * 起不来那句缘由——说人话（会上屏：开屏回执与 `/mcp` 都读它）。
  *
- * 拉不起一个进程时，Node 抛的是 `ENOENT: no such file or directory, posix_spawn '…'`
- * ——那是给写代码的人看的。而这一类失败恰恰是 MCP 最常见的配置事故：命令写错、包里没装。
- * 故按 errno 译一句「哪条命令、怎么不对」——用户要改的就是那一条命令。
- *
- * 其余按**谁说的**分两类（这一句会上屏，还会经「没发出去」进模型）：
- * - **服务器答了**（`McpError`＝它的 JSON-RPC 报错）与**我们自己守门的那句**（`GuardError`）
- *   ——照原样带出（前者与工具结果是同一条信任边界，后者本来就是中文）；
- * - **其余**（解析 / 校验 / SDK 内部错）：**不带对端原话**——那些消息里可能缀着收到的原文
- *   或一整份校验转储（实测：`tools/list` 不合规时那是一坨十行 JSON）。
+ * 拉不起进程时把 errno 译成可操作中文提示；协议硬拒与守门错误保留原文；
+ * 其余解析/校验内部错误不透传对端原话，以免泄出收到的原始载荷。
  */
 function startupReason(error: unknown, command: string): string {
   const code = (error as { readonly code?: unknown } | null)?.code
 
   if (code === 'ENOENT') return `找不到可执行文件「${command}」（命令写错了，还是没装？）`
   if (code === 'EACCES') return `没有执行权限「${command}」`
+  if (code === 'EISDIR' || code === 'ENOEXEC') return `无法作为可执行程序启动「${command}」`
+
+  if (error instanceof Error && error.message.includes('protocol version is not supported:')) {
+    return '服务器用的 MCP 协议版本本版不支持'
+  }
 
   if (error instanceof McpError || error instanceof GuardError) {
     return error instanceof Error ? error.message : String(error)

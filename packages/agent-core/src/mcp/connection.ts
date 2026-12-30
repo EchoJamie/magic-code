@@ -94,6 +94,8 @@ export class SessionExpiredError extends Error {
  */
 export interface OwnedTransport extends Transport {
   shutdown(): Promise<string | undefined>
+  /** 按传输实例隔离断连分类，避免延迟回收的旧传输报错毒化新传输。 */
+  classifyDisconnect?(): { readonly hard: boolean; readonly reason: string }
 }
 
 /** 一种传输要告诉内核的契约。 */
@@ -102,14 +104,19 @@ type TransportDriver = {
   readonly kind: 'stdio' | 'http'
   /** 造一条**新**传输（每一趟起手各一条）。**造了不等于连了**。 */
   open(): OwnedTransport
-  /** 起手那一趟失败 → 一句人话（会上屏：开屏回执与 `magic doctor` 都读它）。 */
+  /** 起手那一趟失败 → 一句人话（会上屏：开屏回执与 `/mcp` 都读它）。 */
   startupReason(error: unknown): string
   /** 这条连接**自己没了**时那句缘由（stdio 是「服务器退出了」，HTTP 是「连不上了」）。 */
   readonly goneReason: string
   /** 判断起手错误是否为明确配置/鉴权/协议硬错（硬错不自动退避重试）。 */
   readonly isHardStartupError?: (error: unknown) => boolean
   /** 意外断连时分类：鉴权失效等硬错不再盲目重试，瞬断则允许下次调用自动恢复。 */
-  readonly classifyDisconnect?: () => { readonly hard: boolean; readonly reason: string }
+  readonly classifyDisconnect?: (owned?: OwnedTransport) => { readonly hard: boolean; readonly reason: string }
+}
+
+export type TimerDriver = {
+  readonly set: (fn: () => void, ms: number) => unknown
+  readonly clear: (handle: unknown) => void
 }
 
 export type ConnectionOptions = {
@@ -130,6 +137,8 @@ export type ConnectionOptions = {
   readonly backoffMaxMs?: number
   /** 时钟源（测试可注入）。 */
   readonly now?: () => number
+  /** 定时器源（测试可注入可控手动定时器）。 */
+  readonly timers?: TimerDriver
   /** 连接状态或工具目录实质变化时触发（已去重）。 */
   readonly onChange?: () => void
 }
@@ -151,6 +160,16 @@ export function createConnection(options: ConnectionOptions): Connection {
   const backoffBaseMs = options.backoffBaseMs ?? MCP_BACKOFF_BASE_MS
   const backoffMaxMs = options.backoffMaxMs ?? MCP_BACKOFF_MAX_MS
   const now = options.now ?? Date.now
+  const timers: TimerDriver = options.timers ?? {
+    set: (fn, ms) => {
+      const handle = setTimeout(fn, ms)
+      handle.unref?.()
+      return handle
+    },
+    clear: (handle) => {
+      clearTimeout(handle as ReturnType<typeof setTimeout>)
+    },
+  }
 
   let state: McpConnectionState = { status: 'connecting' }
   let discovered: readonly McpToolInfo[] = []
@@ -168,13 +187,20 @@ export function createConnection(options: ConnectionOptions): Connection {
   let parked = false
   /** 运行中意外断连或可恢复的起手失败，允许下次调用或退避到期后自动重连。 */
   let recoveryNeeded = false
-  /** 配置/鉴权/协议版本/坏游标硬错，在配置变更或显式 `reconnect()` 前不自动重试。 */
+  /** 配置/鉴权/协议版本/坏游标硬错，在配置变更前不自动重试。 */
   let hardError = false
   let consecutiveFailures = 0
   let nextRetryAt = 0
+  let consecutiveSession404s = 0
+  let refreshFailures = 0
+  let nextRefreshAt = 0
+  let refreshHardError = false
   let lastDiscoveredAt = 0
   let inFlightCalls = 0
-  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let idleTimer: unknown = undefined
+  const inFlightByTransport = new Map<OwnedTransport, number>()
+  const deferredDrops = new Set<OwnedTransport>()
+  const activeDrops = new Set<Promise<string | undefined>>()
 
   /** **收尾那一个 promise**（复入 close 共享它——见 `release`）。 */
   let closing: Promise<void> | undefined
@@ -195,7 +221,7 @@ export function createConnection(options: ConnectionOptions): Connection {
 
   const snapshotSignature = (): string => JSON.stringify([
     state,
-    discovered.map((tool) => tool.name),
+    discovered.map(toolFingerprint),
     rejected,
   ])
   let lastNotifiedSignature = snapshotSignature()
@@ -209,7 +235,7 @@ export function createConnection(options: ConnectionOptions): Connection {
 
   function disarmIdleTimer(): void {
     if (idleTimer !== undefined) {
-      clearTimeout(idleTimer)
+      timers.clear(idleTimer)
       idleTimer = undefined
     }
   }
@@ -221,16 +247,16 @@ export function createConnection(options: ConnectionOptions): Connection {
       || state.status !== 'available'
       || client === undefined
       || inFlightCalls > 0
+      || refreshFlight !== undefined
       || idleTimeoutMs <= 0
       || !Number.isFinite(idleTimeoutMs)
     ) {
       return
     }
-    idleTimer = setTimeout(() => {
+    idleTimer = timers.set(() => {
       idleTimer = undefined
       parkIdle()
     }, idleTimeoutMs)
-    idleTimer.unref?.()
   }
 
   function parkIdle(): void {
@@ -240,6 +266,7 @@ export function createConnection(options: ConnectionOptions): Connection {
       || client === undefined
       || connectingFlight !== undefined
       || parkingFlight !== undefined
+      || refreshFlight !== undefined
     ) {
       return
     }
@@ -289,12 +316,18 @@ export function createConnection(options: ConnectionOptions): Connection {
     const owned = options.driver.open()
     transport = owned
 
+    let closedBeforeReady = false
     try {
       const connecting = new Client(CLIENT_INFO, { capabilities: {} })
       connecting.setNotificationHandler(ToolListChangedNotificationSchema, () => {
         if (mine !== generation || client !== connecting || released) return
         void refreshTools(mine)
       })
+      connecting.onerror = (error): void => {
+        if (error instanceof SessionExpiredError) {
+          invalidateExpiredSession(mine, error.message)
+        }
+      }
       // 连接的生死投影到读数上。绑的是这一条传输（owned）——重连或空闲回收之后旧趟的 onclose
       // 既不许收新传输，也不许改新趟读数。
       connecting.onclose = (): void => {
@@ -304,7 +337,10 @@ export function createConnection(options: ConnectionOptions): Connection {
             if (mine === generation) noteCleanup(note)
           })
         }
-        if (state.status !== 'available') return
+        if (client !== connecting || state.status !== 'available') {
+          if (client !== connecting) closedBeforeReady = true
+          return
+        }
         disarmIdleTimer()
         client = undefined
         parked = false
@@ -315,7 +351,9 @@ export function createConnection(options: ConnectionOptions): Connection {
           notifyChange()
           return
         }
-        const classified = options.driver.classifyDisconnect?.() ?? { hard: false, reason: options.driver.goneReason }
+        const classified = owned.classifyDisconnect?.()
+          ?? options.driver.classifyDisconnect?.(owned)
+          ?? { hard: false, reason: options.driver.goneReason }
         if (classified.hard) {
           hardError = true
           recoveryNeeded = false
@@ -337,12 +375,18 @@ export function createConnection(options: ConnectionOptions): Connection {
       )
 
       // 翻完分页才算发现完——没取全就放行等于给模型一份假表。
-      const found = await discover(connecting, connectTimeoutMs)
+      const found = await discover(connecting, connectTimeoutMs, now)
       const screened = screen(found)
 
       if (mine !== generation || released) {
         await drop(owned)
         return
+      }
+      if (closedBeforeReady) {
+        const classified = owned.classifyDisconnect?.()
+          ?? options.driver.classifyDisconnect?.(owned)
+          ?? { hard: false, reason: options.driver.goneReason }
+        throw new GuardError(classified.reason, classified.hard)
       }
 
       const reconciled = reconcileMcpTools(discovered, screened.tools)
@@ -354,6 +398,9 @@ export function createConnection(options: ConnectionOptions): Connection {
       hardError = false
       consecutiveFailures = 0
       nextRetryAt = 0
+      refreshFailures = 0
+      nextRefreshAt = 0
+      refreshHardError = false
       lastDiscoveredAt = now()
       state = { status: 'available' }
       armIdleTimer()
@@ -379,15 +426,73 @@ export function createConnection(options: ConnectionOptions): Connection {
     }
   }
 
-  /** 收掉一条**没连成**或**需替换**的传输，交回收尾那句话。 */
-  async function drop(owned: OwnedTransport): Promise<string | undefined> {
+  /** 收掉一条**没连成**或**需替换**的传输，交回收尾那句话，并纳入 `activeDrops` 供 `releaseOnce` 等待。 */
+  function drop(owned: OwnedTransport): Promise<string | undefined> {
     if (transport === owned) transport = undefined
-    return owned.shutdown()
+    const pending = owned.shutdown().finally(() => {
+      activeDrops.delete(pending)
+    })
+    activeDrops.add(pending)
+    return pending
+  }
+
+  /** 若该传输仍有并发在途调用则延后收尾，避免 `inner.close()` 误中止兄弟请求。 */
+  function deferOrDrop(owned: OwnedTransport): Promise<string | undefined> {
+    if (transport === owned) transport = undefined
+    if ((inFlightByTransport.get(owned) ?? 0) > 0) {
+      deferredDrops.add(owned)
+      return Promise.resolve(undefined)
+    }
+    return drop(owned)
+  }
+
+  function invalidateExpiredSession(expectedGen: number, reason: string, backoffStep = 0): boolean {
+    if (released || expectedGen !== generation) return false
+    generation += 1
+    disarmIdleTimer()
+    const stale = transport
+    client = undefined
+    parked = false
+    hardError = false
+    recoveryNeeded = true
+    refreshFailures = 0
+    nextRefreshAt = 0
+    refreshHardError = false
+    if (backoffStep > 0) {
+      consecutiveFailures = Math.max(consecutiveFailures + 1, backoffStep)
+      const delay = Math.min(backoffMaxMs, backoffBaseMs * (2 ** Math.min(consecutiveFailures - 1, 10)))
+      nextRetryAt = now() + delay
+    } else {
+      consecutiveFailures = 0
+      nextRetryAt = 0
+    }
+    markUnavailable(reason, { keepTools: true })
+    notifyChange()
+    if (stale !== undefined) void deferOrDrop(stale)
+    return true
+  }
+
+  async function awaitWithAbort(flight: Promise<void>, signal?: AbortSignal): Promise<void> {
+    if (signal === undefined) {
+      await flight
+      return
+    }
+    if (signal.aborted) return
+    let onAbort!: () => void
+    const aborted = new Promise<void>((resolve) => {
+      onAbort = () => resolve()
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      await Promise.race([flight, aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   /** 单飞确保传输就绪（合并起手、空闲唤醒与自动恢复）。 */
   function ensureConnected(): Promise<void> {
-    if (released) return Promise.resolve()
+    if (released || hardError) return Promise.resolve()
     if (connectingFlight !== undefined) return connectingFlight
     const flight = (async () => {
       if (parkingFlight !== undefined) await parkingFlight
@@ -395,7 +500,7 @@ export function createConnection(options: ConnectionOptions): Connection {
       const stale = transport
       if (stale !== undefined) {
         generation += 1
-        await drop(stale)
+        await deferOrDrop(stale)
       }
       if (released || client !== undefined) return
       await attempt()
@@ -406,26 +511,46 @@ export function createConnection(options: ConnectionOptions): Connection {
     return flight
   }
 
-  /** 原地刷新工具目录（单飞并发合一，吞掉错误不产生 unhandledRejection）。 */
+  /** 原地刷新工具目录（单飞并发合一，遇到会话过期则驱动失效与恢复；非 404 失败按退避冷却）。 */
   function refreshTools(expectedGen: number): Promise<void> {
     if (released || expectedGen !== generation || client === undefined) return Promise.resolve()
     if (refreshFlight !== undefined) return refreshFlight
     const connecting = client
+    disarmIdleTimer()
     const flight = (async () => {
       try {
-        const found = await discover(connecting, connectTimeoutMs)
+        const found = await discover(connecting, connectTimeoutMs, now)
         const screened = screen(found)
         if (released || expectedGen !== generation || client !== connecting) return
         const reconciled = reconcileMcpTools(discovered, screened.tools)
         discovered = reconciled.tools
         rejected = screened.rejected
+        refreshFailures = 0
+        nextRefreshAt = 0
+        refreshHardError = false
         lastDiscoveredAt = now()
         notifyChange()
-      } catch {
-        // 原地刷新失败静默吞掉；若底层传输已断，由 onclose 驱动后续自动恢复。
+      } catch (error) {
+        if (error instanceof SessionExpiredError) {
+          if (invalidateExpiredSession(expectedGen, error.message)) {
+            void ensureConnected()
+          }
+          return
+        }
+        if (released || expectedGen !== generation || client !== connecting) return
+        if (error instanceof GuardError && error.hard) {
+          refreshHardError = true
+          return
+        }
+        refreshFailures += 1
+        const delay = Math.min(backoffMaxMs, backoffBaseMs * (2 ** Math.min(refreshFailures - 1, 10)))
+        nextRefreshAt = now() + delay
       }
     })().finally(() => {
       if (refreshFlight === flight) refreshFlight = undefined
+      if (inFlightCalls === 0 && client !== undefined && !released) {
+        armIdleTimer()
+      }
     })
     refreshFlight = flight
     return flight
@@ -439,13 +564,14 @@ export function createConnection(options: ConnectionOptions): Connection {
       if (now() >= nextRetryAt) void ensureConnected()
       return
     }
-    if (
-      state.status === 'available'
-      && client !== undefined
-      && catalogTtlMs > 0
+    const ttlExpired = catalogTtlMs > 0
       && Number.isFinite(catalogTtlMs)
       && now() - lastDiscoveredAt >= catalogTtlMs
-    ) {
+    if (parked) {
+      if (ttlExpired) void ensureConnected()
+      return
+    }
+    if (state.status === 'available' && client !== undefined && ttlExpired && !refreshHardError && now() >= nextRefreshAt) {
       void refreshTools(generation)
     }
   }
@@ -481,13 +607,25 @@ export function createConnection(options: ConnectionOptions): Connection {
     parked = false
     recoveryNeeded = false
     hardError = false
+    consecutiveSession404s = 0
+    refreshFailures = 0
+    nextRefreshAt = 0
+    refreshHardError = false
     let note: string | undefined
 
-    if (owned !== undefined) {
-      releasing = true
-      note = await owned.shutdown()
-      releasing = false
+    releasing = true
+    const pendingDeferred = [...deferredDrops]
+    deferredDrops.clear()
+    for (const one of pendingDeferred) {
+      void drop(one)
     }
+    if (owned !== undefined) {
+      note = await drop(owned)
+    }
+    if (activeDrops.size > 0) {
+      await Promise.allSettled([...activeDrops])
+    }
+    releasing = false
 
     client = undefined
     discovered = []
@@ -530,11 +668,13 @@ export function createConnection(options: ConnectionOptions): Connection {
         }
       }
 
+      const priorTool = discovered.find((item) => item.name === tool)
+
       if (client === undefined) {
         if (connectingFlight !== undefined) {
-          await connectingFlight
+          await awaitWithAbort(connectingFlight, opts?.signal)
         } else if (parked) {
-          await ensureConnected()
+          await awaitWithAbort(ensureConnected(), opts?.signal)
         } else if (recoveryNeeded) {
           if (now() < nextRetryAt) {
             return {
@@ -543,7 +683,7 @@ export function createConnection(options: ConnectionOptions): Connection {
               reason: unavailableReason('连接正在退避等待恢复'),
             }
           }
-          await ensureConnected()
+          await awaitWithAbort(ensureConnected(), opts?.signal)
         } else {
           return {
             kind: 'failed',
@@ -562,10 +702,18 @@ export function createConnection(options: ConnectionOptions): Connection {
             reason: unavailableReason('连接尚未就绪'),
           }
         }
+        if (priorTool !== undefined && !discovered.includes(priorTool)) {
+          return {
+            kind: 'failed',
+            failure: 'not-sent',
+            reason: '工具定义已变更，请基于最新工具表重新调用',
+          }
+        }
       }
 
       for (let attemptIndex = 0; attemptIndex < 2; attemptIndex += 1) {
         const connecting = client
+        const callTransport = transport
         if (connecting === undefined || released) {
           return {
             kind: 'failed',
@@ -578,10 +726,16 @@ export function createConnection(options: ConnectionOptions): Connection {
         }
 
         const callGen = generation
+        let callResult: Awaited<ReturnType<Client['callTool']>> | undefined
+        let callError: unknown
+        let succeeded = false
         inFlightCalls += 1
+        if (callTransport !== undefined) {
+          inFlightByTransport.set(callTransport, (inFlightByTransport.get(callTransport) ?? 0) + 1)
+        }
         disarmIdleTimer()
         try {
-          const result = await connecting.callTool(
+          callResult = await connecting.callTool(
             { name: tool, arguments: { ...args } },
             undefined,
             {
@@ -589,55 +743,78 @@ export function createConnection(options: ConnectionOptions): Connection {
               timeout: opts?.timeoutMs ?? callTimeoutMs,
             },
           )
-          return { kind: 'result', ok: result.isError !== true, parts: partsOf(result) }
+          succeeded = true
         } catch (error) {
-          if (error instanceof SessionExpiredError) {
-            const canRetry = attemptIndex === 0 && !released && !isAborted()
-            if (generation === callGen) {
-              disarmIdleTimer()
-              client = undefined
-              parked = false
-              hardError = false
-              recoveryNeeded = true
-              consecutiveFailures = 0
-              nextRetryAt = 0
-            }
-            if (!canRetry) {
-              if (isAborted()) {
-                return { kind: 'failed', failure: 'canceled', reason: '已发出取消请求' }
-              }
-              return { kind: 'failed', failure: 'not-sent', reason: error.message }
-            }
-            if (generation === callGen || connectingFlight === undefined) {
-              if (client === undefined && recoveryNeeded && !hardError && !released && now() >= nextRetryAt) {
-                await ensureConnected()
-              }
-            } else {
-              await connectingFlight
-            }
-            if (isAborted()) {
-              return { kind: 'failed', failure: 'not-sent', reason: '取消发生在发出去之前' }
-            }
-            if (client === undefined || released) {
-              return {
-                kind: 'failed',
-                failure: 'not-sent',
-                reason: unavailableReason(error.message),
-              }
-            }
-            continue
-          }
-
-          if (error instanceof McpError && (error.code === ErrorCode.MethodNotFound || error.code === ErrorCode.InvalidParams)) {
-            void refreshTools(callGen)
-          }
-          return failureOf(error, opts?.signal)
+          callError = error
         } finally {
           inFlightCalls -= 1
+          if (callTransport !== undefined) {
+            const left = (inFlightByTransport.get(callTransport) ?? 1) - 1
+            if (left <= 0) {
+              inFlightByTransport.delete(callTransport)
+              if (deferredDrops.delete(callTransport)) {
+                void drop(callTransport)
+              }
+            } else {
+              inFlightByTransport.set(callTransport, left)
+            }
+          }
           if (inFlightCalls === 0 && client !== undefined && !released) {
             armIdleTimer()
           }
         }
+
+        if (succeeded && callResult !== undefined) {
+          consecutiveSession404s = 0
+          return { kind: 'result', ok: callResult.isError !== true, parts: partsOf(callResult) }
+        }
+
+        if (callError instanceof SessionExpiredError) {
+          const canRetry = attemptIndex === 0 && !released && !isAborted()
+          const next404Count = callGen === generation && !released ? consecutiveSession404s + 1 : consecutiveSession404s
+          const applyBackoff = next404Count >= 2
+          const invalidated = invalidateExpiredSession(callGen, callError.message, applyBackoff ? next404Count - 1 : 0)
+          if (invalidated) consecutiveSession404s = next404Count
+          if (!canRetry) {
+            if (isAborted()) {
+              return { kind: 'failed', failure: 'canceled', reason: '已发出取消请求' }
+            }
+            return { kind: 'failed', failure: 'not-sent', reason: callError.message }
+          }
+          if (connectingFlight !== undefined) {
+            await awaitWithAbort(connectingFlight, opts?.signal)
+          } else if (client === undefined && !released && !hardError && !applyBackoff && (invalidated || (recoveryNeeded && now() >= nextRetryAt))) {
+            await awaitWithAbort(ensureConnected(), opts?.signal)
+          }
+          if (isAborted()) {
+            return { kind: 'failed', failure: 'not-sent', reason: '取消发生在发出去之前' }
+          }
+          if (client === undefined || released) {
+            return {
+              kind: 'failed',
+              failure: 'not-sent',
+              reason: unavailableReason(callError.message),
+            }
+          }
+          if (priorTool !== undefined && !discovered.includes(priorTool)) {
+            return {
+              kind: 'failed',
+              failure: 'not-sent',
+              reason: '工具定义已变更，请基于最新工具表重新调用',
+            }
+          }
+          continue
+        }
+
+        if (
+          callError instanceof McpError
+          && (callError.code === ErrorCode.MethodNotFound || callError.code === ErrorCode.InvalidParams)
+          && !refreshHardError
+          && now() >= nextRefreshAt
+        ) {
+          void refreshTools(callGen)
+        }
+        return failureOf(callError, opts?.signal)
       }
 
       return { kind: 'failed', failure: 'not-sent', reason: unavailableReason('连接尚未就绪') }
@@ -652,10 +829,10 @@ export function createConnection(options: ConnectionOptions): Connection {
  *
  * 三道闸：整体预算（超时属可恢复 `GuardError(reason, false)`）、游标不重复、页数上限。
  */
-async function discover(connecting: Client, budgetMs: number): Promise<readonly McpToolInfo[]> {
+async function discover(connecting: Client, budgetMs: number, clock: () => number): Promise<readonly McpToolInfo[]> {
   const found: McpToolInfo[] = []
   const visited = new Set<string>()
-  const deadlineAt = Date.now() + budgetMs
+  const deadlineAt = clock() + budgetMs
   let cursor: string | undefined
 
   for (let page = 0; ; page += 1) {
@@ -663,7 +840,7 @@ async function discover(connecting: Client, budgetMs: number): Promise<readonly 
       throw new GuardError(`工具分页超过 ${MCP_MAX_TOOL_PAGES} 页——停止发现（服务器给的游标可疑）`, true)
     }
 
-    const left = deadlineAt - Date.now()
+    const left = deadlineAt - clock()
     if (left <= 0) {
       throw new GuardError(`列工具超时（整体 ${budgetMs}ms 内只取到 ${found.length} 件）——发现不完整`, false)
     }

@@ -318,8 +318,6 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       })
     }),
 
-    ctx.router.registerRpcHandler('native.runtime.read', () => ctx.runtime.read()),
-
     ctx.router.registerStreamHandler('client', (peerNodeId, _streamId, link) => {
       if (ctx.stopped || !ctx.available) {
         return { ok: false, code: 'UNSUPPORTED', error: '远端 Engine 正在退出，暂不可接入' }

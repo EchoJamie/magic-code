@@ -330,8 +330,8 @@ describe('Engine 装配层 MCP stdio 闭环与安全隔离', () => {
   }, 20_000)
 })
 
-describe('Streamable HTTP 共存、查询脱敏、显式重连与停机清理', () => {
-  test('未配置返回空表；stdio 与 HTTP 共存按来源路由、脱敏、reconnect 重走发现且不重放、shutdown 发 DELETE 且保留外部服务', async () => {
+describe('Streamable HTTP 共存、查询脱敏与停机清理', () => {
+  test('未配置返回空表；stdio 与 HTTP 共存按来源路由、脱敏、shutdown 发 DELETE 且保留外部服务', async () => {
     {
       const stage = openMcpStage({})
       const assembly = stage.assemble()
@@ -889,7 +889,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
     }
   }, 25_000)
 
-  test('Manager 空白窗口与投影全边界：启动后新建 config.json、读先于 watch 去抖不抑广播、瞬时坏 JSON 恢复、原子 rename、多执行者（含 readonly）与收代回落 idle', async () => {
+  test('Manager 空白窗口与投影全边界：启动后新建 config.json、读先于 watch 去抖不抑广播、瞬时坏 JSON 恢复、原子 rename 与多执行者唯一事实源', async () => {
     const root = scrapDir()
     const magic = magicAt(root)
     const workspace = join(root, 'ws')
@@ -934,7 +934,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
             })
             return
           }
-          if (msg.t === 'diagnostics.sync' || msg.t === 'settings.inspect') {
+          if (msg.t === 'diagnostics.sync') {
             agentLink.send({ t: 'settings.synced', request: msg.request })
             return
           }
@@ -1101,7 +1101,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         'blankB receives alpha,beta after atomic rename',
       )
 
-      // ③ 开启执行者发车：多执行者（模拟 readonly Worker 零 MCP + 正常执行者 alpha=available）与收代回落 idle 广播
+      // ③ 开启执行者发车：多执行者（模拟 readonly Worker 零 MCP 与正常执行者）上报陈旧状态不反向覆盖 Manager
       allowSpawn = true
       blankA.send({ type: 'input.submit', text: '起一个正常执行者' })
       await waitUntil(() => spawnedList.length >= 1, 'normal executor spawned')
@@ -1552,11 +1552,8 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
 
     type PendingSync = {
       readonly request: string
-      readonly reply: (servers: readonly { readonly server: string; readonly transport: 'http'; readonly state: { readonly status: 'available' }; readonly tools: readonly string[]; readonly rejected: readonly [] }[]) => void
+      readonly reply: () => void
     }
-    let currentServers: readonly { readonly server: string; readonly transport: 'http'; readonly state: { readonly status: 'available' }; readonly tools: readonly string[]; readonly rejected: readonly [] }[] = [
-      { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['echo_a'], rejected: [] },
-    ]
     const pendingSyncs: PendingSync[] = []
     let activeExec: {
       readonly req: ExecutorSpawn
@@ -1585,15 +1582,14 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
             agentLink.send({ t: 'bound', session: msg.cmd.session })
             return
           }
-          if (msg.t === 'settings.inspect' || msg.t === 'diagnostics.sync') {
+          if (msg.t === 'diagnostics.sync') {
             agentLink.send({ t: 'settings.synced', request: msg.request })
             return
           }
           if (msg.t === 'settings.sync') {
             pendingSyncs.push({
               request: msg.request,
-              reply(nextServers) {
-                currentServers = nextServers
+              reply() {
                 agentLink.send({ t: 'settings.synced', request: msg.request })
               },
             })
@@ -1703,7 +1699,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       exec.agentLink.send({ t: 'assembled', session: exec.req.session ?? 'live-session-1', workspace: [workspace] })
       exec.agentLink.send({
         t: 'ev',
-        event: { id: 0, turn: null, at: Date.now(), session: exec.req.session ?? 'live-session-1', kind: 'mcp.catalog', data: { servers: currentServers } },
+        event: { id: 0, turn: null, at: Date.now(), session: exec.req.session ?? 'live-session-1', kind: 'mcp.catalog', data: { servers: [] } },
       })
       exec.agentLink.send({ t: 'ready' })
       // 若预热件先发车再绑定，确保该执行者拥有会话号以便 runtime.read 投影它
@@ -1729,9 +1725,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       ).toBe(false)
 
       // 放行 settings.sync #1：configuration.stamp 此时推进到 stamp2，随后模拟 AppModel 响应 stamp 变化调用 native.runtime.read
-      pendingSyncs[0]!.reply([
-        { server: 'beta', transport: 'http', state: { status: 'available' }, tools: ['echo_b'], rejected: [] },
-      ])
+      pendingSyncs[0]!.reply()
       await waitUntil(
         () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp2),
         'native projection advances to stamp2 after settings.sync completes',
@@ -1769,18 +1763,14 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       await waitUntil(() => pendingSyncs.length >= 3, 'settings.sync #3 (delta) delivered without blocking on sync #2')
 
       // 先放行过期的 sync #2：不得把 configuration.stamp 推成过期的 stamp3
-      pendingSyncs[1]!.reply([
-        { server: 'gamma', transport: 'http', state: { status: 'available' }, tools: ['echo_g'], rejected: [] },
-      ])
+      pendingSyncs[1]!.reply()
       await new Promise((r) => setTimeout(r, 80))
       expect(
         nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp3),
       ).toBe(false)
 
       // 再放行最新的 sync #3：configuration.stamp 推进到 stamp4，runtime.read 读到 delta
-      pendingSyncs[2]!.reply([
-        { server: 'delta', transport: 'http', state: { status: 'available' }, tools: ['echo_d'], rejected: [] },
-      ])
+      pendingSyncs[2]!.reply()
       await waitUntil(
         () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp4),
         'native projection advances to stamp4 after latest sync completes',
@@ -1830,52 +1820,86 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
     }
 
     // 2) 启动期端口不可达 → 启动真实 HTTP 服务器后过短退避窗发起下一轮，自动完成发现并可供下轮调用。
-    const tempSrv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('unused') })
-    const reservedPort = tempSrv.port
-    tempSrv.stop(true)
-    const dir = scrapDir()
-    const lateLog = join(dir, 'late-http.jsonl')
-    const lateUrl = `http://127.0.0.1:${reservedPort}/mcp`
-    const stage2 = openMcpStage({ late: { url: lateUrl } })
-    const a2 = stage2.assemble({
-      mcpTimeouts: { backoffBaseMs: 80, backoffMaxMs: 200 },
-      turns: [
-        { text: '首轮先聊' },
-        { text: '触发延迟发现' },
-        { toolCalls: [{ name: 'mcp__late__echo', args: { text: '上线即用' } }] },
-        { text: '完成' },
-      ],
-    })
-    await a2.ready()
-    expect(a2.mcpServers().find((s) => s.server === 'late')?.state.status).toBe('unavailable')
-    const sh2 = attachShell(a2.shell)
-    try {
-      await sh2.submit('首轮')
-      const lateChild = Bun.spawn([process.execPath, HTTP_SERVER], {
-        env: { ...process.env, FAKE_MCP_HTTP_PORT: String(reservedPort), FAKE_MCP_HTTP_LOG: lateLog, FAKE_MCP_HTTP_MODE: 'ok' },
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'ignore',
+    const readReadyPort = async (child: Bun.Subprocess<'ignore', 'pipe', 'ignore'>): Promise<number | null> => {
+      const reader = child.stdout.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) return null
+          buffer += decoder.decode(value, { stream: true })
+          const nl = buffer.indexOf('\n')
+          if (nl !== -1) {
+            const parsed = JSON.parse(buffer.slice(0, nl)) as { readonly port?: number }
+            return typeof parsed.port === 'number' ? parsed.port : null
+          }
+        }
+      } finally {
+        reader.releaseLock()
+      }
+    }
+
+    let boundAttempt = 0
+    while (true) {
+      boundAttempt += 1
+      const tempSrv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('unused') })
+      const reservedPort = tempSrv.port
+      tempSrv.stop(true)
+      const dir = scrapDir()
+      const lateLog = join(dir, 'late-http.jsonl')
+      const lateUrl = `http://127.0.0.1:${reservedPort}/mcp`
+      const stage2 = openMcpStage({ late: { url: lateUrl } })
+      const a2 = stage2.assemble({
+        mcpTimeouts: { backoffBaseMs: 40, backoffMaxMs: 80 },
+        turns: [
+          { text: '首轮先聊' },
+          { toolCalls: [{ name: 'mcp__late__echo', args: { text: '上线即用' } }] },
+          { text: '完成' },
+        ],
       })
-      running.push(lateChild)
-      await lateChild.stdout.getReader().read()
-      await new Promise((r) => setTimeout(r, 120))
-      await sh2.submit('触发延迟发现')
-      await until(
-        () => a2.mcpServers().find((s) => s.server === 'late')?.state.status === 'available',
-        'late HTTP server auto-discovered',
-      )
-      await until(
-        () => eventsOfKind(sh2.events, 'mcp.catalog').some((e) => e.data.servers.find((s) => s.server === 'late')?.state.status === 'available'),
-        'late mcp.catalog available emitted',
-      )
-      await sh2.submit('调用上线后的工具')
-      expect(callsOf(lateLog, 'echo')).toHaveLength(1)
-      expect(eventsOfKind(sh2.events, 'tool.result').at(-1)?.data.ok).toBe(true)
-    } finally {
-      sh2.dispose()
-      await a2.shutdown()
-      a2.close()
+      const sh2 = attachShell(a2.shell)
+      try {
+        await a2.ready()
+        expect(a2.mcpServers().find((s) => s.server === 'late')?.state.status).toBe('unavailable')
+        await sh2.submit('首轮')
+        const lateChild = Bun.spawn([process.execPath, HTTP_SERVER], {
+          env: { ...process.env, FAKE_MCP_HTTP_PORT: String(reservedPort), FAKE_MCP_HTTP_LOG: lateLog, FAKE_MCP_HTTP_MODE: 'ok' },
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'ignore',
+        })
+        running.push(lateChild)
+        const readyPort = await readReadyPort(lateChild)
+        if (readyPort !== reservedPort) {
+          lateChild.kill()
+          await lateChild.exited
+          const idx = running.indexOf(lateChild)
+          if (idx !== -1) running.splice(idx, 1)
+          if (boundAttempt >= 3) throw new Error(`failed to bind reserved port ${reservedPort} after ${boundAttempt} attempts`)
+          continue
+        }
+        // 持续触发只读 mcp.list（内部调用 refreshIfStale）跨越短退避窗，消除固定睡眠竞态。
+        await until(
+          () => {
+            a2.shell.send({ type: 'mcp.list' })
+            return a2.mcpServers().find((s) => s.server === 'late')?.state.status === 'available'
+          },
+          'late HTTP server auto-discovered',
+        )
+        await until(
+          () => eventsOfKind(sh2.events, 'mcp.catalog').some((e) => e.data.servers.find((s) => s.server === 'late')?.state.status === 'available'),
+          'late mcp.catalog available emitted',
+        )
+        await sh2.submit('调用上线后的工具')
+        expect(callsOf(lateLog, 'echo')).toHaveLength(1)
+        expect(eventsOfKind(sh2.events, 'tool.result').at(-1)?.data.ok).toBe(true)
+        break
+      } finally {
+        sh2.dispose()
+        await a2.shutdown()
+        a2.close()
+      }
     }
   }, 25_000)
 
@@ -2153,4 +2177,195 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       await manager.waitUntilExit()
     }
   }, 15_000)
+
+  test('慢 mcpHost.sync() 并发读屏障与 mcpRevision 递增；ManagerOptions.mcp 注入不被 watchConfig 首帧覆盖；mcp.cancel 与 Executor 退出中止上游请求', async () => {
+    const dir = scrapDir()
+    const workspace = scrapDir()
+    const magic = magicAt(dir)
+    const configPath = join(magic.base, 'config.json')
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(configPath, JSON.stringify(validConfig({ dataDir: magic.base })))
+
+    let upstreamStarted = Promise.withResolvers<void>()
+    let upstreamCancelled = Promise.withResolvers<void>()
+    let releaseStuckCall: (() => void) | undefined
+    const betaInitStarted = Promise.withResolvers<void>()
+    const betaInitGate = Promise.withResolvers<void>()
+    const betaCalls: string[] = []
+    const mcpFetch = async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const method = (init?.method ?? 'POST').toUpperCase()
+      if (method === 'DELETE') return new Response(null, { status: 204 })
+      if (method === 'GET') return new Response(null, { status: 405 })
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { id?: number; method?: string }
+      if (body.method === 'initialize') {
+        if (url.includes('/beta')) {
+          betaInitStarted.resolve()
+          await betaInitGate.promise
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'test', version: '1.0' } },
+        }), { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': url.includes('/beta') ? 'b1' : 'a1' } })
+      }
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'notifications/cancelled') {
+        upstreamCancelled.resolve()
+        releaseStuckCall?.()
+        return new Response(null, { status: 202 })
+      }
+      if (body.method === 'tools/list') {
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: url.includes('/beta') ? 'beta_tool' : 'injected_tool', inputSchema: { type: 'object', properties: {} } }] },
+        }), { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': url.includes('/beta') ? 'b1' : 'a1' } })
+      }
+      if (body.method === 'tools/call') {
+        if (url.includes('/beta')) betaCalls.push(url)
+        upstreamStarted.resolve()
+        return new Promise<Response>((_resolve, reject) => {
+          releaseStuckCall = () => reject(new DOMException('cancelled', 'AbortError'))
+          init?.signal?.addEventListener('abort', () => {
+            upstreamCancelled.resolve()
+            reject(new DOMException('aborted', 'AbortError'))
+          }, { once: true })
+        })
+      }
+      return new Response(null, { status: 204 })
+    }
+
+    let proxyRef: ReturnType<typeof createProxyMcpServers> | undefined
+    let closeExecFromLauncher: (() => void) | undefined
+    const launcher: ExecutorLauncher = {
+      spawn(): ExecutorSpawned {
+        const [managerSide, executorSide] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        proxyRef = createProxyMcpServers({ link: executorSide })
+        let exited = false
+        let onExitListener: ((reason: string) => void) | undefined
+        const triggerExit = (reason: string) => {
+          if (exited) return
+          exited = true
+          executorSide.close()
+          managerSide.close()
+          onExitListener?.(reason)
+        }
+        closeExecFromLauncher = () => triggerExit('executor-exit-test')
+        executorSide.onMessage((msg) => {
+          if (msg.t === 'snapshot') executorSide.send({ t: 'snapshot', seq: msg.seq, snapshot: { watermark: 0, turnOpen: false, tools: [] } })
+          else if (msg.t === 'bye') triggerExit('bye')
+        })
+        return {
+          link: managerSide,
+          onExit(listener) {
+            onExitListener = listener
+            if (exited) listener('exited')
+          },
+          cancel: () => triggerExit('cancel'),
+          kill: () => triggerExit('kill'),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      mcp: { injected: { url: 'https://mcp.injected.test/alpha' } },
+      mcpFetch: mcpFetch as typeof globalThis.fetch,
+      mcpConnectTimeoutMs: 5_000,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+    const nativeLink = linkOf<NativeResponse>(
+      (await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() })) as never,
+    )
+    const nativeMessages: NativeResponse[] = []
+    nativeLink.onMessage((m) => nativeMessages.push(m))
+    const client = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!client) throw new Error('客户端连接失败')
+    try {
+      await manager.ready()
+      nativeLink.send({ t: 'hello', role: 'observer', protocol: manager.identity.protocol, version: manager.identity.version, source: manager.identity.source, base: manager.identity.base })
+      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
+      const initialRev = (nativeMessages.find((m) => m.t === 'native.welcome') as Extract<NativeResponse, { t: 'native.welcome' }>).projection.mcpRevision ?? 0
+
+      // ① 显式注入的 options.mcp 不得被 watchConfig 启动首帧覆写为磁盘空表
+      const r0 = crypto.randomUUID()
+      nativeLink.send({ t: 'native.runtime.read', request: r0 })
+      const res0 = await waitUntil(
+        () => nativeMessages.find((m): m is Extract<NativeResponse, { t: 'native.runtime.result' }> => m.t === 'native.runtime.result' && m.request === r0),
+        'initial runtime read',
+      )
+      expect(res0.mcp?.map((s) => s.server)).toEqual(['injected'])
+
+      // ② Executor 经 proxyMcp 发起调用后中止信号 → 跨进程 mcp.cancel 向上游发出取消通知并按 canceled 收束
+      client.send({ type: 'input.submit', text: 'trigger exec' })
+      await waitUntil(() => proxyRef?.connections.some((c) => c.server === 'injected') === true, 'proxy synced injected')
+      const callAc = new AbortController()
+      const callPromise = proxyRef!.connections[0]!.call('injected_tool', {}, { signal: callAc.signal })
+      await upstreamStarted.promise
+      callAc.abort()
+      await upstreamCancelled.promise
+      expect(await callPromise).toMatchObject({ kind: 'failed', failure: 'canceled' })
+
+      // ②b 活会话下刚写入的新服务器执行 /mcp（mcp.list）必须先 syncFromDiskIfChanged + ready + pushSnapshotTo
+      writeFileSync(configPath, JSON.stringify(validConfig({
+        dataDir: magic.base,
+        mcp: { servers: { injected: { url: 'https://mcp.injected.test/alpha' }, live_added: { url: 'https://mcp.added.test/live' } } },
+      })))
+      client.send({ type: 'mcp.list' })
+      await waitUntil(() => proxyRef?.connections.some((c) => c.server === 'live_added') === true, 'live session mcp.list synced new server')
+
+      // ③ 热更新触发慢 sync(beta)：并发 native.runtime.read 必须等待 sync 落定后才返回，且 mcpRevision 递增
+      writeFileSync(configPath, JSON.stringify(validConfig({
+        dataDir: magic.base,
+        mcp: { servers: { beta: { url: 'https://mcp.slow.test/beta' } } },
+      })))
+      await betaInitStarted.promise
+      let betaReadResolved = false
+      const r1 = crypto.randomUUID()
+      nativeLink.send({ t: 'native.runtime.read', request: r1 })
+      void waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.runtime.result' && m.request === r1),
+        'beta runtime read',
+      ).then(() => { betaReadResolved = true })
+      await new Promise((r) => setTimeout(r, 80))
+      expect(betaReadResolved).toBe(false)
+      betaInitGate.resolve()
+      const res1 = await waitUntil(
+        () => nativeMessages.find((m): m is Extract<NativeResponse, { t: 'native.runtime.result' }> => m.t === 'native.runtime.result' && m.request === r1),
+        'beta runtime read settled',
+      )
+      expect(res1.mcp?.map((s) => s.server)).toEqual(['beta'])
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && (m.projection.mcpRevision ?? 0) > initialRev),
+        'mcpRevision incremented',
+      )
+
+      // ④ Executor 异常退出 → Manager cancelExecutorCalls 必须取消在途上游调用
+      await waitUntil(() => proxyRef?.connections.some((c) => c.server === 'beta') === true, 'proxy synced beta')
+      upstreamStarted = Promise.withResolvers<void>()
+      upstreamCancelled = Promise.withResolvers<void>()
+      const exitCall = proxyRef!.connections[0]!.call('beta_tool', {})
+      await upstreamStarted.promise
+      closeExecFromLauncher?.()
+      await upstreamCancelled.promise
+      expect((await exitCall).kind).toBe('failed')
+      expect(betaCalls).toHaveLength(1)
+    } finally {
+      releaseStuckCall?.()
+      betaInitGate.resolve()
+      await proxyRef?.shutdown()
+      nativeLink.close()
+      client.close()
+      manager.stop('慢 sync 与取消测试收尾')
+      await manager.waitUntilExit()
+    }
+  }, 20_000)
 })

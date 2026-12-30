@@ -20,7 +20,7 @@ import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { McpHttpConfig } from '@magic/protocol'
 import type { McpConnection } from '../ports.ts'
-import { createConnection, deadline, SessionExpiredError } from './connection.ts'
+import { createConnection, deadline, GuardError, SessionExpiredError, type TimerDriver } from './connection.ts'
 import type { OwnedTransport } from './connection.ts'
 
 /** 它自己走了的那句缘由（我们放了手是另一句，见 `connection.ts` 的 `RELEASED`）。 */
@@ -41,6 +41,7 @@ export type HttpConnectionOptions = {
   readonly backoffBaseMs?: number
   readonly backoffMaxMs?: number
   readonly now?: () => number
+  readonly timers?: TimerDriver
   readonly onChange?: () => void
 }
 
@@ -53,11 +54,9 @@ export interface HttpConnection extends McpConnection {
 /** 造一条 Streamable HTTP 连接——造了不等于连了（`start()` 才起手握手）。 */
 export function createHttpConnection(options: HttpConnectionOptions): HttpConnection {
   const config = options.config
-  /**
-   * 最近一次「这条路走不通」的原委——传输记的，起手失败与断连分类优先读它，
-   * 避免 SDK 通用 `Connection closed` 掩盖真实原因（401 / 403 / 网络层错）。
-   */
-  let lost: unknown
+  // 起手失败原因仅用于当次 attempt() 的 startupReason / isHardStartupError；断连分类挂在每条传输实例自身。
+  let activeLost: unknown
+  let activeTransport: OwnedTransport | undefined
 
   return createConnection({
     server: options.server,
@@ -68,24 +67,30 @@ export function createHttpConnection(options: HttpConnectionOptions): HttpConnec
     ...(options.backoffBaseMs === undefined ? {} : { backoffBaseMs: options.backoffBaseMs }),
     ...(options.backoffMaxMs === undefined ? {} : { backoffMaxMs: options.backoffMaxMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.timers === undefined ? {} : { timers: options.timers }),
     ...(options.onChange === undefined ? {} : { onChange: options.onChange }),
     driver: {
       kind: 'http',
       open: () => {
-        lost = undefined
-        return openTransport(config, (error) => {
-          lost = error
+        activeLost = undefined
+        let opened: OwnedTransport
+        opened = openTransport(config, (error) => {
+          if (activeTransport === opened) activeLost = error
         }, options.fetch, options.signal)
+        activeTransport = opened
+        return opened
       },
-      startupReason: (error) => startupReason(lost ?? error, config.url),
+      startupReason: (error) =>
+        error instanceof GuardError || error instanceof SessionExpiredError
+          ? error.message
+          : startupReason(activeLost ?? error, config.url),
       goneReason: GONE,
-      isHardStartupError: (error) => isHardStartupError(lost ?? error),
-      classifyDisconnect: () => {
-        if (lost instanceof StreamableHTTPError && (lost.code === 401 || lost.code === 403)) {
-          return { hard: true, reason: transportFailure(lost, config.url).message }
-        }
-        return { hard: false, reason: GONE }
-      },
+      isHardStartupError: (error) =>
+        error instanceof GuardError
+          ? error.hard
+          : error instanceof SessionExpiredError
+            ? false
+            : isHardStartupError(activeLost ?? error),
     },
   })
 }
@@ -115,6 +120,13 @@ function openTransport(
 
   let closing: Promise<string | undefined> | undefined
   let closed = false
+  let skipTerminate = false
+  let lastError: unknown
+
+  const recordLost = (error: unknown): void => {
+    lastError = error
+    onLost(error)
+  }
 
   const transport: OwnedTransport = {
     onclose: undefined,
@@ -130,11 +142,11 @@ function openTransport(
       try {
         await inner.send(message)
       } catch (error) {
-        onLost(error)
+        recordLost(error)
         // 已建会话在会话路由层收到 404（业务未执行）：不触发 onclose 抢跑，以免 SDK 将错误吞成
-        // 通用 ConnectionClosed；置 closed=true 跳过收尾 DELETE，交由内核清会话重握手并透明重发。
+        // 通用 ConnectionClosed；仅设 skipTerminate=true 跳过收尾 DELETE，保持 closed=false 以免毒化活传输的断流监听。
         if (error instanceof StreamableHTTPError && error.code === 404 && hadSession) {
-          closed = true
+          skipTerminate = true
           throw new SessionExpiredError('服务器不认这条连接了（HTTP 404）——会话没了或被终止了')
         }
         if (connectionLost(error)) markGone()
@@ -147,6 +159,13 @@ function openTransport(
     },
 
     shutdown,
+
+    classifyDisconnect: () => {
+      if (lastError instanceof StreamableHTTPError && (lastError.code === 401 || lastError.code === 403)) {
+        return { hard: true, reason: transportFailure(lastError, config.url).message }
+      }
+      return { hard: false, reason: GONE }
+    },
   }
 
   inner.onmessage = (message): void => transport.onmessage?.(message)
@@ -154,7 +173,7 @@ function openTransport(
   inner.onclose = (): void => markGone()
 
   function lostThenGone(error: unknown): void {
-    onLost(error)
+    recordLost(error)
     markGone()
   }
 
@@ -170,7 +189,7 @@ function openTransport(
   }
 
   async function closeOnce(): Promise<string | undefined> {
-    const note = closed ? undefined : await terminate(inner)
+    const note = closed || skipTerminate ? undefined : await terminate(inner)
     await inner.close()
     closed = true
     return note
@@ -192,9 +211,58 @@ async function terminate(inner: StreamableHTTPClientTransport): Promise<string |
 }
 
 /**
- * 盯一眼 POST 的响应流：流中途断掉时及时报错并通知内核，避免调用一直挂到超时。
- * 只盯 POST：GET 是服务端主动推送旁路，它断开不代表调用链路失效。
+ * 盯一眼 POST 的响应流：流中途断掉或未返回 JSON-RPC 响应即干净 EOF 时及时报错并通知内核，
+ * 避免调用一直挂到超时。只盯 POST：GET 是服务端主动推送旁路，它断开不代表调用链路失效。
  */
+function expectedJsonRpcResponseIds(init?: RequestInit): ReadonlySet<string | number> {
+  const ids = new Set<string | number>()
+  if (typeof init?.body !== 'string') return ids
+  try {
+    const parsed = JSON.parse(init.body) as unknown
+    const collect = (item: unknown): void => {
+      if (typeof item !== 'object' || item === null) return
+      if (!('method' in item) || typeof (item as { method?: unknown }).method !== 'string') return
+      const id = (item as { id?: unknown }).id
+      if (typeof id === 'string' || typeof id === 'number') ids.add(id)
+    }
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) collect(item)
+    } else {
+      collect(parsed)
+    }
+  } catch {
+    return ids
+  }
+  return ids
+}
+
+function recordJsonRpcResponses(data: string, remainingIds: Set<string | number>): void {
+  if (data.trim() === '') return
+  try {
+    const parsed = JSON.parse(data) as unknown
+    const visit = (item: unknown): void => {
+      if (typeof item !== 'object' || item === null) return
+      if ((item as { jsonrpc?: unknown }).jsonrpc !== '2.0') return
+      const hasResult = 'result' in item
+      const hasError = 'error' in item
+      if (!hasResult && !hasError) return
+      const id = (item as { id?: unknown }).id
+      if (typeof id === 'string' || typeof id === 'number') {
+        remainingIds.delete(id)
+      } else if (id === null && hasError && remainingIds.size === 1) {
+        remainingIds.clear()
+      }
+    }
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) visit(item)
+    } else {
+      visit(parsed)
+    }
+  } catch {
+    // 忽略无法解析的 SSE 载荷，让后续 EOF 判定及时收口。
+  }
+}
+
 function monitoredFetch(
   onBreak: (error: unknown) => void,
   send: NonNullable<HttpConnectionOptions['fetch']>,
@@ -211,9 +279,11 @@ function monitoredFetch(
             ? signal
             : AbortSignal.any([signal, init.signal]),
     })
-    if (init?.method !== 'POST' || response.body === null) return response
+    if (init?.method !== 'POST' || response.body === null || !response.ok || response.status === 202) return response
+    const isSse = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') === true
+    const expectedIds = isSse ? expectedJsonRpcResponseIds(init) : undefined
 
-    return new Response(watchBody(response.body, onBreak), {
+    return new Response(watchBody(response.body, onBreak, expectedIds), {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
@@ -221,10 +291,80 @@ function monitoredFetch(
   }
 }
 
-/** 把响应体原样转出去，只在读出错那一路上报；消费方取消（`cancel()`）不算断流。 */
-function watchBody(body: ReadableStream<Uint8Array>, onBreak: (error: unknown) => void): ReadableStream<Uint8Array> {
+/** 把响应体原样转出去，在读出错或 SSE 缺闭合响应提前 EOF 时上报；消费方取消（`cancel()`）不算断流。 */
+function watchBody(
+  body: ReadableStream<Uint8Array>,
+  onBreak: (error: unknown) => void,
+  expectedIds?: ReadonlySet<string | number>,
+): ReadableStream<Uint8Array> {
+  const expectJsonRpcResponse = expectedIds !== undefined && expectedIds.size > 0
+  const remainingIds = expectJsonRpcResponse ? new Set(expectedIds) : undefined
   const reader = body.getReader()
+  const decoder = expectJsonRpcResponse ? new TextDecoder() : undefined
+  let lineBuffer = ''
+  let eventType = ''
+  let dataLines: string[] = []
+  let pendingCr = false
+  let sawResponse = false
   let finished = false
+
+  const flushEvent = (): void => {
+    const kind = eventType
+    eventType = ''
+    if (dataLines.length === 0) return
+    const payload = dataLines.join('\n')
+    dataLines = []
+    if ((kind === '' || kind === 'message') && remainingIds !== undefined) {
+      recordJsonRpcResponses(payload, remainingIds)
+      if (remainingIds.size === 0) sawResponse = true
+    }
+  }
+
+  const processLine = (line: string): void => {
+    if (line === '') {
+      flushEvent()
+    } else if (line === 'event') {
+      eventType = ''
+    } else if (line === 'data') {
+      dataLines.push('')
+    } else if (line.startsWith('event:')) {
+      const value = line.slice(6)
+      eventType = value.startsWith(' ') ? value.slice(1) : value
+    } else if (line.startsWith('data:')) {
+      const value = line.slice(5)
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value)
+    }
+  }
+
+  const consumeChunk = (bytes: Uint8Array): void => {
+    if (decoder === undefined || sawResponse) return
+    let text = decoder.decode(bytes, { stream: true })
+    if (text === '') return
+    if (pendingCr) {
+      pendingCr = false
+      processLine(lineBuffer)
+      lineBuffer = ''
+      if (text.startsWith('\n')) text = text.slice(1)
+    }
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i]!
+      if (ch === '\n') {
+        processLine(lineBuffer)
+        lineBuffer = ''
+      } else if (ch === '\r') {
+        // 对齐 eventsource-parser@3.1.1：chunk 末尾的裸 \r 延迟到下一非空 chunk 再结算，EOF 时不强行 flush。
+        if (i + 1 < text.length) {
+          processLine(lineBuffer)
+          lineBuffer = ''
+          if (text[i + 1] === '\n') i += 1
+        } else {
+          pendingCr = true
+        }
+      } else {
+        lineBuffer += ch
+      }
+    }
+  }
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -235,7 +375,7 @@ function watchBody(body: ReadableStream<Uint8Array>, onBreak: (error: unknown) =
       } catch (error) {
         if (finished) return
         finished = true
-        onBreak(error)
+        if (!sawResponse) onBreak(error)
         controller.error(error)
         return
       }
@@ -243,10 +383,18 @@ function watchBody(body: ReadableStream<Uint8Array>, onBreak: (error: unknown) =
       if (finished) return
       if (chunk.done || chunk.value === undefined) {
         finished = true
+        // 对齐 WHATWG SSE / eventsource-parser：EOF 时不强行 flush 未以空行闭合的残留事件。
+        if (expectJsonRpcResponse && !sawResponse) {
+          const eofError = new Error('POST SSE stream closed before JSON-RPC response')
+          onBreak(eofError)
+          controller.error(eofError)
+          return
+        }
         controller.close()
         return
       }
 
+      consumeChunk(chunk.value)
       controller.enqueue(chunk.value)
     },
 
@@ -274,6 +422,7 @@ function isHardStartupError(error: unknown): boolean {
 }
 
 function startupReason(error: unknown, url: string): string {
+  if (error instanceof GuardError) return error.message
   if (error instanceof StreamableHTTPError) {
     if (error.code === 401 || error.code === 403) {
       return `服务器要认证（HTTP ${error.code}）——本版不支持登录授权，要把凭据写进配置的 headers`

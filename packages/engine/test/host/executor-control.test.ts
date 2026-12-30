@@ -128,8 +128,7 @@ test('ready 前 settings/diagnostics 请求按执行者排队，ready 后按序�
   const second = fakeExecutor(false)
   const control = createExecutorControl(() => {})
 
-  const diag = control.settings(first.executor, false, { debugMode: true, logLevel: 'debug' })
-  const inspect = control.settings(first.executor, true)
+  const diag = control.settings(first.executor, { debugMode: true, logLevel: 'debug' })
   const sync = control.settings(first.executor)
   const secondSync = control.settings(second.executor)
 
@@ -144,7 +143,6 @@ test('ready 前 settings/diagnostics 请求按执行者排队，ready 后按序�
   control.ready(first.executor)
   expect(first.sent.map(m => m.t)).toEqual([
     'diagnostics.sync',
-    'settings.inspect',
     'settings.sync',
   ])
   for (const msg of first.sent) {
@@ -152,11 +150,10 @@ test('ready 前 settings/diagnostics 请求按执行者排队，ready 后按序�
     control.synced(first.executor, { t: 'settings.synced', request: req, note: `ok:${msg.t}` })
   }
   await expect(diag).resolves.toBe('ok:diagnostics.sync')
-  await expect(inspect).resolves.toBe('ok:settings.inspect')
   await expect(sync).resolves.toBe('ok:settings.sync')
 
   const third = fakeExecutor(false)
-  const pendingThird = control.settings(third.executor, false, { debugMode: false, logLevel: 'info' })
+  const pendingThird = control.settings(third.executor, { debugMode: false, logLevel: 'info' })
   control.exited(third.executor)
   await expect(pendingThird).rejects.toThrow('设置受理未确认')
 })
@@ -209,7 +206,7 @@ test('未就绪排队的 settings/diagnostics 请求不提前启动超时计时�
     const { executor, sent } = fakeExecutor(false)
     const control = createExecutorControl(() => {})
 
-    const diag = control.settings(executor, false, { debugMode: true, logLevel: 'debug' })
+    const diag = control.settings(executor, { debugMode: true, logLevel: 'debug' })
     const sync = control.settings(executor)
     // ready 之前仅排队，未发帧也不起超时表（防止慢 MCP 启动期 diagnostics 5s 超时提前爆掉）
     expect(sent).toHaveLength(0)

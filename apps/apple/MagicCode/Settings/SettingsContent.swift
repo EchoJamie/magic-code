@@ -43,6 +43,7 @@ extension MagicLanguage {
     private let notice: TransientNotice
     private(set) var result: CompanionResult?
     private(set) var busy = false
+    private(set) var refreshRevision = 0
     var problem: String?
     var selectedTier: ModelChoice?
 
@@ -61,6 +62,9 @@ extension MagicLanguage {
         defer { busy = false }
         let request = UUID().uuidString
         let message: CompanionRequest
+        defer {
+            if action == nil { refreshRevision += 1 }
+        }
         if let action {
             let stamp = localPreferences ? result?.preferencesStamp ?? nil : result?.snapshot?.stamp
             message = .companionSettingsApply(.init(request: request, nodeId: nodeID, action: action, stamp: stamp))

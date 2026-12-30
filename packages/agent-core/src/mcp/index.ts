@@ -24,7 +24,7 @@
  *
  * ① `createMcpServers`（编排：按配置分派传输 · 起手 · 等落定 · 释放）· ② `McpServers` 形态 ·
  * ③ 两条实现级常量（连接 / 调用上限——装配可覆盖，用例不必真等两分钟）·
- * ④ 两条连接实现（用例与探针直接用得上）。
+ * ④ 两条连接实现（用例直接用得上）。
  *
  * **不出去的**：SDK 的类型与实例 · 传输细节 · 编解码 · 装配与工具域的接线
  * （工具定义在 `@magic/coding 工具层` 的 `defineMcpTools` 里合成——本包只管「连接」这一件事）。
@@ -102,12 +102,14 @@ export type McpServersOptions = {
   readonly now?: () => number
   /** 连接表、状态或工具目录实质变化时回调。 */
   readonly onChange?: () => void
+  /** 每当真正创建一条新的底层连接实例（初始起手或同步替换）时触发，便于上层绑定应用代次。 */
+  readonly onConnectionCreated?: (connection: McpConnection, config: McpServerConfig) => void
   /**
    * **归属账**——stdIO 那几条连接起来的进程组记它一笔。
    *
    * 由装配造一本、**两处共用**（沙箱的每一条命令与这里的每一条服务器）：会话跑起来之后
    * 「哪些进程是我们的」只该有一本账（见契约 `ProcessLedger`）。HTTP 那几条没有本机进程，
-   * 自然不记；**预检那条路不给**（那是服务启动时的一趟探针，不归任何 Run）。
+   * 自然不记；Engine 主进程全局托管或单测场景可不传。
    */
   readonly ledger?: ProcessLedger | undefined
 }
@@ -187,7 +189,7 @@ export function createMcpServers(options: McpServersOptions): McpServers {
       ...(options.onChange === undefined ? {} : { onChange: notifyChange }),
     }
 
-    return isHttpConfig(config)
+    const conn = isHttpConfig(config)
       ? createHttpConnection({ ...shared, config, fetch: options.fetch, signal: options.signal })
       : createStdioConnection({
           ...shared,
@@ -196,6 +198,8 @@ export function createMcpServers(options: McpServersOptions): McpServers {
           environment: options.environment, cwd: options.cwd, signal: options.signal,
           ...(options.ledger === undefined ? {} : { ledger: options.ledger }),
         })
+    options.onConnectionCreated?.(conn, config)
+    return conn
   }
 
   const entries = new Map<string, ServerEntry>()

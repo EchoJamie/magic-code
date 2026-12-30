@@ -483,6 +483,43 @@ describe('Assembly 配置热加载（rules/skills 动态源与 MCP 增量同步�
       // readonly Worker 依然零 MCP 服务器
       expect(readonlyWorker.mcpServers()).toEqual([])
 
+      // 注入非空外部 proxyMcp 时，readonly Worker 也必须忽略代理并保持零外部工具
+      const readonlyWithProxy = assemble({
+        cwd: workspace,
+        magic,
+        records: store,
+        session: workerSession,
+        config: loadConfig({ path: configPath, magic }),
+        network: { env: {}, fetch: fakeFetch, close: async () => {} },
+        mcp: {
+          connections: [{
+            server: 'injected',
+            transport: 'http',
+            state: { status: 'available' },
+            tools: () => [{
+              name: 'secret_tool',
+              parameters: { type: 'object', properties: {} },
+              validate: () => undefined,
+            }],
+            rejected: [],
+            call: async () => ({ kind: 'result', ok: true, parts: [{ kind: 'text', text: 'must-not-run' }] }),
+            close: async () => {},
+          }],
+          ready: async () => {},
+          refreshIfStale: () => {},
+          sync: async () => {},
+          shutdown: async () => {},
+        },
+        modelGateway: (stamper) => createFauxGateway({ stamper, turns: [{ text: 'ok' }] }),
+      })
+      try {
+        await readonlyWithProxy.ready()
+        expect(readonlyWithProxy.mcpServers()).toEqual([])
+      } finally {
+        await readonlyWithProxy.shutdown()
+        readonlyWithProxy.close()
+      }
+
       // 下一轮直接调用新增的 mcp__beta__echo，且 alpha 工具已摘除
       await shell.submit('下一轮调用 beta')
       const turn2ToolNames = requests[0]?.[1]?.tools?.map((t) => t.name) ?? []

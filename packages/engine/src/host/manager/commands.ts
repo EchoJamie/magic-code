@@ -381,7 +381,7 @@ export function installCommands(ctx: ManagerContext): void {
           const diagnostics = await saveDiagnostics(options.magic, message.diagnostics, configStamp(configPath))
           diagnosticLog.setLevel(diagnostics.logLevel)
           const liveExecutors = [...ctx.executors].filter(executor => !executor.exited && !executor.run.stopping)
-          await Promise.all(liveExecutors.map(executor => control.settings(executor, false, diagnostics)))
+          await Promise.all(liveExecutors.map(executor => control.settings(executor, diagnostics)))
           if (link.closed) return
         } catch (error) {
           sendWelcomeRefusal(link, `诊断配置保存失败：${error instanceof Error ? error.message : String(error)}`)
@@ -528,9 +528,7 @@ export function installCommands(ctx: ManagerContext): void {
 
       // 建连即推送工作侧现读的工作区与 Git 状态，客户端启动期不再自行探测本地工作区磁盘。
       void read.pushGitState(conn, null)
-      // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
-      // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
-      // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
+      // 连接即预热：先起空白执行者（session=null），首条消息由它接手；空闲由保活规则收。
       if (conn.target === undefined && !ctx.stopped) {
         const warmed = ctx.spawnFresh(conn)
         if (warmed !== undefined) diagnosticLog.write('info', 'executor.prewarm', { ...identity, conn: conn.id })
@@ -967,9 +965,7 @@ export function installCommands(ctx: ManagerContext): void {
       conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: result.session, kind: 'session.managed', data: result } })
       return
     }
-    // 观察面在**没有活跃工作目标**时由管理者自答（不造会话）。**预热件也算没有**（三期）：
-    // 它还没有会话，把这些读面命令 deliver 过去只会触发 model/skills 域的「没有会话先
-    // 开一条」——凭空造出一条空白会话行，/resume 列表上排最前，接回的用户一选就是空历史。
+    // 观察面在没有活跃工作目标或预热件时由管理者自答，避免误建空白会话行。
     if ((conn.target === undefined || conn.target.run.session === null) && ['model.list', 'provider.list', 'skills.list', 'paths.list', 'mcp.list'].includes(command.type)) {
       const session = conn.selectedSession
       void (async () => {
@@ -1006,10 +1002,7 @@ export function installCommands(ctx: ManagerContext): void {
     // 闸继续保护**其余命令**：那些是交互语境里的动作（对着某一代的提示作答、换目标、
     // 停止）——旧视图下执行才会真的误操作新运行（设计 · 状态可信度、独占与重新连接 ①）。
     // 拒绝是有回声的（一句 `line`）：静默丢弃会让窗口对着一个不动的屏发呆。
-    // 闸继续保护**其余命令**：那些是交互语境里的动作（对着某一代的提示作答、换目标、
-    // 停止）——旧视图下执行才会真的误操作新运行（设计 · 状态可信度、独占与重新连接 ①）。
-    // **透明接管**（三期）：没有活目标时不再拒绝——重新配对让命令落到新实例上；
-    // 有活目标但号旧（窗口视图落后）时，按当前实例执行——命令语义指向的就是这条工作。
+    // 透明接管：没有活目标时重新配对到新实例；有活目标但号旧时按当前实例执行。
     const statement = command.type === 'input.submit' || command.type === 'collaboration.input' || command.type === 'input.manage'
     const staleView = !statement && gen !== null && (conn.target === undefined || gen !== conn.target.gen)
     if (staleView && command.type === 'model.switch') {
@@ -1148,6 +1141,13 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
 
+    if (command.type === 'mcp.list') {
+      await ctx.mcpHost.syncFromDiskIfChanged()
+      await ctx.mcpHost.ready()
+      ctx.mcpHost.refreshIfStale()
+      if (ctx.stopped || target.exited || target.run.stopping || target.run.ended !== undefined) return
+      ctx.mcpHost.pushSnapshotTo(target)
+    }
     ctx.deliver(target, command)
   }
 

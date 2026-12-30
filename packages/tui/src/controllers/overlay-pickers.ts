@@ -7,7 +7,16 @@ import type { createSessionPicker } from '../boards/records/session-picker.ts'
 import type { createPrompt } from '../prompt.ts'
 import { NONE, type ShellEffect } from '../shell-types.ts'
 import { activeOverlayRoute, dispatchByOverlayRoute, isOverlayRoute } from '../store/overlaySlice.ts'
-import { closePicker, isTargetOffline, openPicker, picked, type PickerRow, type ShellView, type ToastState } from '../view.ts'
+import {
+  appendReceipt,
+  closePicker,
+  isTargetOffline,
+  openPicker,
+  picked,
+  type PickerRow,
+  type ShellView,
+  type ToastState,
+} from '../view.ts'
 import type { createClusterController } from './cluster-controller.ts'
 import type { createConfigController } from './config-controller.ts'
 import type { createPathsSkillsController } from './paths-skills-controller.ts'
@@ -161,11 +170,11 @@ export function createOverlayPickers(deps: OverlayPickersDeps) {
     if (catalog === null || view.dock.kind !== 'picker' || !isOverlayRoute(view.dock, 'mcp')) return
     const picker = view.dock.picker
     const who = deps.getMcpServer()
-    const rows = who === '' ? mcpRows(catalog) : mcpToolRows(catalog, who)
-    if (rows.length === 0) {
-      deps.commit(closePicker(view))
+    if (who !== '' && !catalog.servers.some((one) => one.server === who)) {
+      deps.commit(appendReceipt(closePicker(view), mcpHint(catalog, who)))
       return
     }
+    const rows = who === '' ? mcpRows(catalog) : mcpToolRows(catalog, who)
     deps.commit({
       ...view,
       dock: {
