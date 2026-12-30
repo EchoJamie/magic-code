@@ -10,6 +10,7 @@ import {
   clearFlash,
   closeThinking,
   countTool,
+  draftRefsFromWire,
   findToolIndex,
   hydrateQueuedFromPending,
   indexOfCall,
@@ -603,7 +604,7 @@ function reduceSessionState(view: ShellView, data: SessionStateData, turn: PageT
 function promoteQueued(view: ShellView, entry: RecordId, refs?: readonly string[]): ShellView {
   const wanted: ReadonlySet<string> = refs === undefined ? new Set<string>() : new Set(refs)
   const taken = wanted.size === 0 ? view.queued.slice(0, 1) : view.queued.filter((one) => wanted.has(one.ref))
-  if (taken.length === 0) return view
+  if (taken.length === 0) return promoteWatched(view, entry, wanted)
 
   const rest = view.queued.filter((one) => !taken.includes(one))
   const row: LogRow = {
@@ -618,6 +619,34 @@ function promoteQueued(view: ShellView, entry: RecordId, refs?: readonly string[
       : {}),
   }
   return { ...view, queued: rest, rows: [...view.rows, row] }
+}
+
+/**
+ * 监听端上屏——这一条是**别处**提交的：本端没有对应的排队行，事件也只带条目号与 refs。
+ * 正文随 `input.pending` 的账本视图扇出到每个接回这一代的连接，按 ref（其次按 entry）取回；
+ * 取不到就仍不编行（重建那条路会按条目补上）。同一条目已在屏上不再重复铺行。
+ *
+ * `notice` 那几支是内核自己的投递（后台跑完、/goal 恢复），不是用户说的话——重建侧把它
+ * 们记成回执（`noticeOf`），这里也照旧不当用户行上屏。
+ */
+function promoteWatched(view: ShellView, entry: RecordId, wanted: ReadonlySet<string>): ShellView {
+  const shown = [...view.rows, ...view.settled].some((one) => one.kind === 'user' && one.entry === entry)
+  if (shown) return view
+  const rows = view.pendingInputs.filter(
+    (one) => one.input.notice !== true && (wanted.has(one.ref) || one.entry === entry),
+  )
+  if (rows.length === 0) return view
+
+  const images = userImages(draftRefsFromWire(rows.flatMap((one) => one.input.refs ?? [])))
+  const row: LogRow = {
+    kind: 'user',
+    key: `user.${entry}`,
+    text: rows.map((one) => one.input.text).join('\n\n'),
+    entry,
+    echoed: false,
+    ...(images.length === 0 ? {} : { images }),
+  }
+  return appendRow(view, row)
 }
 
 function assertNever(event: never): ShellView {

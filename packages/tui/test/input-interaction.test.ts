@@ -686,6 +686,22 @@ test('延迟受理与拒绝如实还稿，已受理也保留配对身份且不�
 })
 
 
+test('监听端上屏他端提交的输入：input.pending 先到、message.user 后到 ⇒ 取回正文且只铺一行', () => {
+ const s = createStage()
+ // 他端那一行从未经过本端 composer：本端 queued 为空，正文只在扇出的账本视图里
+ const remote = { ref: 'r-remote', input: { text: '把日志调成 debug' }, purpose: 'current' as const, at: 1, revision: 0, state: 'pending' as const }
+ s.feed([
+  event('input.pending', { inputs: pendingViews([remote]) }),
+  event('message.user', { entry: 11, refs: ['r-remote'] }),
+  // 消费后引擎再扇一帧（同一条带 entry）：仍不得重复铺行
+  event('input.pending', { inputs: pendingViews([{ ...remote, state: 'consumed' as const, revision: 1, entry: 11 }]) }),
+ ])
+ const users = s.shell.getView().rows.filter(r => r.kind === 'user')
+ expect(users).toHaveLength(1)
+ expect(users[0]).toMatchObject({ kind: 'user', text: '把日志调成 debug', entry: 11 })
+ expect(s.shell.getView().queued).toEqual([])
+})
+
 test('协作列表取消只退真实层，不重复压栈，原稿光标保持',()=>{
  const s=collaborationStage();s.text('整体完整草稿');s.shell.key({kind:'left'});const original=s.shell.getView()
  s.key('tab');let dock=s.shell.getView().dock
