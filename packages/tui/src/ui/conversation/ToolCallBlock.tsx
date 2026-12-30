@@ -182,7 +182,7 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
             <Box flexDirection="column" paddingLeft={5}>
               {outputLines.flatMap((line, idx) =>
                 wrapColumn(line, Math.max(1, columns - 7)).map((part, partIdx) => (
-                  <Text key={`${idx}:${partIdx}`} color={theme.text.secondary}>{part}</Text>
+                  <Text key={`${idx}:${partIdx}`} color={theme.text.secondary}>{part === '' ? ' ' : part}</Text>
                 )),
               )}
             </Box>

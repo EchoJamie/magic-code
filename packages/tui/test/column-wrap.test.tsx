@@ -14,13 +14,22 @@ import { ToolCallBlock } from '../src/ui/conversation/ToolCallBlock.tsx'
 import { UserMessage } from '../src/ui/conversation/UserMessage.tsx'
 import { createView, type LogRow } from '../src/view.ts'
 import { createStage, plain } from './screen.ts'
+import { screenOf } from './terminal.ts'
 
 const THEME = resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' })
 
+function renderAnsi(node: React.ReactElement, columns: number): string {
+  return renderToString(h(ThemeProvider, { theme: THEME, children: undefined }, node), { columns })
+}
+
 function renderPlain(node: React.ReactElement, columns: number): string {
-  return plain(
-    renderToString(h(ThemeProvider, { theme: THEME, children: undefined }, node), { columns }),
-  )
+  return plain(renderAnsi(node, columns))
+}
+
+async function renderVtLines(node: React.ReactElement, columns: number, rows = 12): Promise<readonly string[]> {
+  const screen = await screenOf(renderAnsi(node, columns), { columns, rows })
+  expect(screen.wrapped.every((wrapped) => !wrapped)).toBe(true)
+  return screen.lines.filter((line) => line !== '')
 }
 
 function lineText(line: { readonly segments: readonly { readonly text: string }[] }): string {
@@ -84,6 +93,72 @@ describe('column-wrap core helper (ANSI + spans + tabs)', () => {
     for (const row of rows) {
       expect(displayWidth(row.map((s) => s.text).join(''))).toBeLessThanOrEqual(14)
     }
+  })
+
+  test('normalizes CRLF and strips bare CR in both wrapColumn and wrapSpansColumn', () => {
+    expect(wrapColumn('hello\r\nworld\r!', 10)).toEqual(['hello', 'world!'])
+    expect(wrapColumn('\u001b[31mhello\r\nworld\r!\u001b[0m', 10)).toEqual([
+      '\u001b[31mhello\u001b[0m',
+      '\u001b[31mworld!\u001b[0m',
+    ])
+    expect(wrapSpansColumn([{ text: 'hello\r\nworld\r!', emphasized: true }], 10)).toEqual([
+      [{ text: 'hello', emphasized: true }],
+      [{ text: 'world!', emphasized: true }],
+    ])
+  })
+
+  test('handles colon SGR, semicolon truecolor zero channels, compound resets, private CSI, and OSC 8 (BEL & ST)', () => {
+    // Colon-separated truecolor & underline style SGR must stay intact as zero-width escapes.
+    expect(wrapColumn('\u001b[38:2::255:0:0mhello world\u001b[0m', 6)).toEqual([
+      '\u001b[38:2::255:0:0mhello \u001b[0m',
+      '\u001b[38:2::255:0:0mworld\u001b[0m',
+    ])
+    expect(wrapColumn('\u001b[4:3mabcdefgh\u001b[0m', 5)).toEqual([
+      '\u001b[4:3mabcde\u001b[0m',
+      '\u001b[4:3mfgh\u001b[0m',
+    ])
+    expect(wrapSpansColumn([{ text: '\u001b[38:2::255:0:0mhello world\u001b[0m', emphasized: false }], 6)).toEqual([
+      [{ text: '\u001b[38:2::255:0:0mhello \u001b[0m', emphasized: false }],
+      [{ text: '\u001b[38:2::255:0:0mworld\u001b[0m', emphasized: false }],
+    ])
+
+    // Semicolon-separated truecolor/256-color with 0 RGB/index channels must NOT be mistaken for SGR 0 reset.
+    expect(wrapColumn('\u001b[38;2;255;0;0mabcdefgh\u001b[0m', 5)).toEqual([
+      '\u001b[38;2;255;0;0mabcde\u001b[0m',
+      '\u001b[38;2;255;0;0mfgh\u001b[0m',
+    ])
+    expect(wrapColumn('\u001b[38;5;0mabcdefgh\u001b[0m', 5)).toEqual([
+      '\u001b[38;5;0mabcde\u001b[0m',
+      '\u001b[38;5;0mfgh\u001b[0m',
+    ])
+
+    // Compound SGR resets (`31;0m`, `1;0;32m`, `00m`) clear prior styles without stale replay.
+    expect(wrapColumn('\u001b[31mabc\u001b[31;0mdefghijklmnop', 6)).toEqual([
+      '\u001b[31mabc\u001b[31;0mdef',
+      'ghijkl',
+      'mnop',
+    ])
+    expect(wrapColumn('\u001b[1;0;32mabcdefgh\u001b[00mijk', 5)).toEqual([
+      '\u001b[1;0;32mabcde\u001b[0m',
+      '\u001b[32mfgh\u001b[00mij',
+      'k',
+    ])
+
+    // Private CSI ending in `m` (e.g. modifyOtherKeys `\u001b[>4;2m`) is not treated as SGR styling.
+    expect(wrapColumn('\u001b[>4;2mabcdefgh', 5)).toEqual([
+      '\u001b[>4;2mabcde',
+      'fgh',
+    ])
+
+    // OSC 8 hyperlinks with both BEL and ST terminators close and reopen cleanly across wrapped lines.
+    expect(wrapColumn('\u001b]8;;https://example.com\u0007clickhere\u001b]8;;\u0007', 5)).toEqual([
+      '\u001b]8;;https://example.com\u0007click\u001b]8;;\u0007',
+      '\u001b]8;;https://example.com\u0007here\u001b]8;;\u0007',
+    ])
+    expect(wrapColumn('\u001b]8;;https://example.com\u001b\\clickhere\u001b]8;;\u001b\\', 5)).toEqual([
+      '\u001b]8;;https://example.com\u001b\\click\u001b]8;;\u001b\\',
+      '\u001b]8;;https://example.com\u001b\\here\u001b]8;;\u001b\\',
+    ])
   })
 })
 
@@ -486,5 +561,42 @@ describe('main conversation components column wrap (UserMessage, Output, ToolCal
     expect(numbered).toContain('  10 + 新内容 veryLongInse')
     expect(numbered).toContain('       rtedToken')
     expect(numbered).toContain('  11 +')
+  })
+
+  test('UserMessage and DiffView handle CRLF and narrow widths cleanly on VT without prefix wipe or secondary wrap', async () => {
+    const crlfUser = await renderVtLines(<UserMessage text={'hello\r\nworld'} columns={20} />, 20)
+    expect(crlfUser).toEqual([' ❯ hello', '   world'])
+
+    const crlfDiff = await renderVtLines(
+      <DiffView oldText={'hello world\r\nsecond'} newText={'hello there\r\nsecond'} indent={2} columns={24} />,
+      24,
+    )
+    expect(crlfDiff).toEqual(['  - hello world', '  + hello there', '    second'])
+
+    // Narrow UserMessage (columns=10 -> contentWidth=6) wraps cleanly in 2 rows without Ink re-wrap.
+    const narrowUser = await renderVtLines(<UserMessage text="abcdefghij" columns={10} />, 10)
+    expect(narrowUser).toEqual([' ❯ abcdef', '   ghij'])
+
+    // Narrow DiffView (columns=10, indent=4 -> rowWidth=6, textWidth=4) never overflows 10 cols.
+    const narrowDiff = await renderVtLines(
+      <DiffView oldText="abcdefghij" newText="abcdefghik" indent={4} columns={10} />,
+      10,
+    )
+    expect(narrowDiff.every((line) => displayWidth(line) <= 10)).toBe(true)
+    expect(narrowDiff[0]).toBe('    - abcd')
+    expect(narrowDiff[1]).toBe('      efgh')
+    expect(narrowDiff[2]).toBe('      ij')
+
+    // Source tabs in DiffView align to column 0 regardless of line-number digit width.
+    const tabbedDiff = renderPlain(
+      <DiffView
+        unified={['@@ -100,1 +100,1 @@', '-\told', '+\tnew'].join('\n')}
+        indent={2}
+        columns={30}
+      />,
+      30,
+    )
+    expect(tabbedDiff).toContain('  100 -         old')
+    expect(tabbedDiff).toContain('  100 +         new')
   })
 })

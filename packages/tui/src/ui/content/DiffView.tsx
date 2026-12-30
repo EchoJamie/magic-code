@@ -69,7 +69,7 @@ export function DiffView({
           key={index}
           line={line}
           lineNoWidth={lineNoWidth}
-          rowWidth={columns === undefined ? undefined : Math.max(8, columns - indent)}
+          rowWidth={columns === undefined ? undefined : Math.max(1, columns - indent)}
         />
       ))}
       {hiddenCount > 0 ? (
@@ -137,7 +137,7 @@ function DiffRowView({
   const gutterWidth = (lineNoWidth > 0 ? lineNoWidth + 1 : 0) + 2
   const spanRows = rowWidth === undefined
     ? [line.spans]
-    : wrapSpansColumn(line.spans, Math.max(1, rowWidth - gutterWidth), gutterWidth)
+    : wrapSpansColumn(line.spans, Math.max(1, rowWidth - gutterWidth), 0)
   const continuationGutter = ' '.repeat(gutterWidth)
 
   return (
@@ -145,16 +145,18 @@ function DiffRowView({
       {spanRows.map((spans, rowIdx) => (
         // `width` 一给，Ink 的背景 fill 就铺满整行（含行尾空白）——红绿底不再止步于文本末端。
         <Box key={rowIdx} flexDirection="row" backgroundColor={rowBg} width={rowWidth} flexShrink={0}>
-          {rowIdx === 0 ? (
-            <>
-              {lineNoWidth > 0 ? (
-                <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
-              ) : null}
-              <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
-            </>
-          ) : (
-            <Text color={theme.text.subtle} backgroundColor={rowBg}>{continuationGutter}</Text>
-          )}
+          <Box flexShrink={0} backgroundColor={rowBg}>
+            {rowIdx === 0 ? (
+              <>
+                {lineNoWidth > 0 ? (
+                  <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
+                ) : null}
+                <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
+              </>
+            ) : (
+              <Text color={theme.text.subtle} backgroundColor={rowBg}>{continuationGutter}</Text>
+            )}
+          </Box>
           <Text backgroundColor={rowBg}>
             {spans.map((span, idx) => (
               <Text

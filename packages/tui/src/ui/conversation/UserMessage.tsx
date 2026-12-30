@@ -21,10 +21,10 @@ export type UserMessageProps = {
 export function UserMessage({ text, columns, images, skills }: UserMessageProps) {
   const theme = useTheme()
   const safeColumns = useEffectiveWidth(columns)
-  const trimmed = text.replace(/^\n+|\n+$/g, '')
+  const trimmed = text.replace(/\r\n/g, '\n').replace(/\r/g, '').replace(/^\n+|\n+$/g, '')
   if (trimmed === '' && (images === undefined || images.length === 0)) return null
 
-  const contentWidth = Math.max(8, safeColumns - 4)
+  const contentWidth = Math.max(1, safeColumns - 4)
   const visualLines: string[] = []
   for (const rawLine of trimmed.split('\n')) {
     for (const part of wrapColumn(rawLine.normalize(), contentWidth)) visualLines.push(part)

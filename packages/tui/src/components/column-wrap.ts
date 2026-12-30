@@ -2,10 +2,17 @@ import { displayWidth, expandTabs, tabWidth, wrap } from './lines.ts'
 
 const GRAPHEMES = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
-/** Matches CSI (including SGR), OSC (BEL or ST terminated), and 2-byte ESC sequences. */
-const ANSI_ESCAPE_RE = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g
+/** Matches ECMA-48 CSI (incl. colon-separated SGR), OSC (BEL or ST terminated), and 2-byte ESC sequences. */
+const ANSI_ESCAPE_RE = /\u001b(?:\[[0-9:;<=>?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g
 
 const SGR_RESET = '\u001b[0m'
+const SGR_PARAMS_RE = /^[0-9:;]*$/
+const ZERO_PARAM_RE = /^0*$/
+
+function normalizeLineBreaks(text: string): string {
+  if (!text.includes('\r')) return text
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '')
+}
 
 type AnsiState = {
   sgr: string[]
@@ -24,20 +31,35 @@ function graphemeWidth(char: string): number {
 function updateAnsiState(state: AnsiState, seq: string): void {
   if (seq.startsWith('\u001b[') && seq.endsWith('m')) {
     const params = seq.slice(2, -1)
-    if (params === '' || params === '0') {
-      state.sgr = []
-      return
-    }
+    // Private or intermediate CSI ending in `m` (e.g. `\u001b[>4;2m`) is not SGR styling.
+    if (!SGR_PARAMS_RE.test(params)) return
+
     const parts = params.split(';')
-    if (parts.every((part) => part === '' || part === '0')) {
-      state.sgr = []
+    let lastReset = -1
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]!
+      // Skip semicolon-separated 256-color / 24-bit color arguments so zero RGB channels are not treated as SGR 0.
+      if ((part === '38' || part === '48' || part === '58') && i + 1 < parts.length) {
+        const mode = parts[i + 1]
+        if (mode === '5') {
+          i += 2
+          continue
+        }
+        if (mode === '2') {
+          i += 4
+          continue
+        }
+      }
+      if (ZERO_PARAM_RE.test(part)) lastReset = i
+    }
+
+    if (lastReset === -1) {
+      state.sgr.push(seq)
       return
     }
-    if (parts[0] === '' || parts[0] === '0') {
-      state.sgr = [seq]
-      return
-    }
-    state.sgr.push(seq)
+
+    const trailing = parts.slice(lastReset + 1)
+    state.sgr = trailing.length === 0 ? [] : [`\u001b[${trailing.join(';')}m`]
     return
   }
 
@@ -74,15 +96,16 @@ export function wrapColumn(
   followingWidth = width,
   initialColumn = 0,
 ): readonly string[] {
-  if (width <= 0) return [text]
+  const normalized = normalizeLineBreaks(text)
+  if (width <= 0) return [normalized]
   const nextWidth = Math.max(1, followingWidth)
 
-  if (!text.includes('\u001b')) {
-    if (!text.includes('\t')) return wrap(text, width, nextWidth)
+  if (!normalized.includes('\u001b')) {
+    if (!normalized.includes('\t')) return wrap(normalized, width, nextWidth)
     const expanded =
       initialColumn === 0
-        ? expandTabs(text, 0)
-        : text
+        ? expandTabs(normalized, 0)
+        : normalized
             .split('\n')
             .map((raw) => expandTabs(raw, initialColumn))
             .join('\n')
@@ -92,7 +115,7 @@ export function wrapColumn(
   const lines: string[] = []
   const state: AnsiState = { sgr: [], linkOpen: '', linkClose: '' }
 
-  for (const raw of text.split('\n')) {
+  for (const raw of normalized.split('\n')) {
     let line = ansiReopen(state)
     let used = 0
     let physicalCol = initialColumn
@@ -202,7 +225,8 @@ export function wrapSpansColumn<T extends { readonly text: string }>(
   }
 
   const pushPlain = (template: T, chunk: string): void => {
-    for (const { segment: char } of GRAPHEMES.segment(chunk)) {
+    const normalized = normalizeLineBreaks(chunk)
+    for (const { segment: char } of GRAPHEMES.segment(normalized)) {
       if (char === '\n') {
         finishRow(template)
         physicalCol = initialColumn
