@@ -10,22 +10,25 @@ public struct DesktopTranscriptView: View {
     let reportAtTop: Bool
     let noticeEntry: Double?
     let notice: AttentionItem?
+    let noticeDetail: String?
     @Environment(\.controlActiveState) private var active
     @State private var atTop = false
-    @State private var atEnd = false
+    @State private var atEnd: Bool
     @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var history = TranscriptHistory()
 
     public init(store: CompanionStore, session: DesktopTarget, mode: Mode = .transcript, reportAtTop: Bool = false,
-                noticeEntry: Double? = nil, notice: AttentionItem? = nil) {
+                noticeEntry: Double? = nil, notice: AttentionItem? = nil, noticeDetail: String? = nil) {
         self.store = store
         self.session = session
         self.mode = mode
         self.reportAtTop = reportAtTop
         self.noticeEntry = noticeEntry
         self.notice = notice
+        self.noticeDetail = noticeDetail
+        _atEnd = State(initialValue: noticeEntry == nil)
     }
 
     private var trace: Bool { mode == .trace || mode == .diffs }
@@ -52,6 +55,9 @@ public struct DesktopTranscriptView: View {
                     .onChange(of: history.rows.last) { [atEnd] in
                         if atEnd && !trace { position.scrollTo(edge: .bottom) }
                     }
+                    .onChange(of: noticeDetail) { [atEnd] _, detail in
+                        if detail != nil && atEnd && !trace { position.scrollTo(edge: .bottom) }
+                    }
                     .onGeometryChange(for: CGSize.self, of: { $0.size }) { [atEnd] _ in
                         if atEnd { position.scrollTo(edge: .bottom) }
                     }
@@ -68,7 +74,7 @@ public struct DesktopTranscriptView: View {
                 ProgressView().controlSize(.small).padding()
             }
         }
-        .onChange(of: active == .key && atEnd ? history.unreadNoticeID(notice) : nil) { _, id in
+        .onChange(of: active == .key && atEnd ? history.unreadNoticeID(notice) : nil, initial: true) { _, id in
             if let id, let identity = store.identity {
                 store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: session.nodeId, ids: [id])))
             }
@@ -123,8 +129,27 @@ public struct DesktopTranscriptView: View {
                 retry
             } else if let note = history.note, !trace {
                 Text(note).foregroundStyle(style.secondary).textSelection(.enabled)
-            } else if history.rows.isEmpty && mode != .report {
+            } else if history.rows.isEmpty && noticeDetail == nil && mode != .report {
                 Text(lang("暂无记录", "No history")).foregroundStyle(style.muted).padding()
+            }
+            if let noticeDetail, !trace, mode != .report {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(notice?.kind == .failed
+                         ? lang("执行失败", "Execution failed")
+                         : lang("系统通知", "System notice"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(notice?.kind == .failed ? style.danger : style.muted)
+                    Text(noticeDetail)
+                        .foregroundStyle(notice?.kind == .failed ? style.primary : style.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(12)
+                .background(style.elevated, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(notice?.kind == .failed ? style.danger.opacity(0.35) : style.hairline, lineWidth: 0.5)
+                )
             }
         }
         .frame(maxWidth: 680, alignment: .leading)
