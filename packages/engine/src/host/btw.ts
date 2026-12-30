@@ -209,6 +209,24 @@ export function createBtwController(input: {
     return true
   }
 
+  function cancelSameConnPendingWakes(connId: number, activeForkId: string): void {
+    for (const [fid, wake] of [...pendingWakes.entries()]) {
+      if (wake.connId !== connId) continue
+      pendingWakes.delete(fid)
+      input.sendToClient(
+        wake.connId,
+        makeEvent(wake.session, {
+          forkId: fid,
+          requestId: wake.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          ...(fid === activeForkId ? {} : { forkTerminated: true }),
+          reason: '当前连接已发起新的旁路提问，原排队请求已取消',
+        }),
+      )
+    }
+  }
+
   return {
     beginPendingWake(params: {
       readonly forkId: string
@@ -224,21 +242,13 @@ export function createBtwController(input: {
       if (existingWake !== undefined && existingWake.connId !== params.connId) {
         return { ok: false, reason: '旁路视窗标识冲突，请重新打开 /btw' }
       }
-      for (const [fid, wake] of [...pendingWakes.entries()]) {
-        if (wake.connId !== params.connId) continue
-        pendingWakes.delete(fid)
-        input.sendToClient(
-          wake.connId,
-          makeEvent(wake.session, {
-            forkId: fid,
-            requestId: wake.requestId,
-            state: 'failed',
-            beforeFirstToken: true,
-            ...(fid === params.forkId ? {} : { forkTerminated: true }),
-            reason: '当前连接已发起新的旁路提问，原排队请求已取消',
-          }),
-        )
+      if (existingFork !== undefined && existingFork.activeRequestId !== undefined) {
+        return { ok: false, reason: '当前旁路视窗上一轮回答仍在生成中，请先按 Esc 停止后再追问' }
       }
+      if (existingWake !== undefined && existingWake.requestId === params.requestId) {
+        return { ok: false, reason: '相同的旁路请求正在排队中，请勿重复提交' }
+      }
+      cancelSameConnPendingWakes(params.connId, params.forkId)
       const token = nextWakeToken++
       pendingWakes.set(params.forkId, { token, ...params })
       return { ok: true, token }
@@ -279,7 +289,9 @@ export function createBtwController(input: {
       if (pending !== undefined && pending.connId !== params.connId) {
         return { ok: false, reason: '旁路视窗标识冲突，请重新打开 /btw' }
       }
-      pendingWakes.delete(params.forkId)
+      if (pending !== undefined && pending.requestId === params.requestId) {
+        return { ok: false, reason: '相同的旁路请求正在排队中，请勿重复提交' }
+      }
       const occupied = forksById.get(params.forkId)
       if (occupied !== undefined && occupied.connId !== params.connId) {
         return { ok: false, reason: '旁路视窗标识冲突，请重新打开 /btw' }
@@ -291,6 +303,7 @@ export function createBtwController(input: {
       const prevForkId = forkIdByConn.get(params.connId)
       const replacingPrev = prevForkId !== undefined && prevForkId !== params.forkId
 
+      let idleVictim: ActiveBtwRoute | undefined
       if (occupied === undefined || occupied.session !== params.session) {
         const sameSessionRoutes = [...forksById.values()].filter(
           (route) =>
@@ -299,7 +312,6 @@ export function createBtwController(input: {
             !(replacingPrev && route.forkId === prevForkId),
         )
         if (sameSessionRoutes.length >= MAX_BTW_FORKS_PER_SESSION) {
-          let idleVictim: ActiveBtwRoute | undefined
           for (const route of sameSessionRoutes) {
             if (route.activeRequestId !== undefined) continue
             if (idleVictim === undefined || route.lastActiveAt < idleVictim.lastActiveAt) {
@@ -312,18 +324,23 @@ export function createBtwController(input: {
               reason: `当前会话已有 ${MAX_BTW_FORKS_PER_SESSION} 个终端正在并行生成旁路快问，请稍后再试`,
             }
           }
-          closeFork(idleVictim.forkId)
-          input.sendToClient(
-            idleVictim.connId,
-            makeEvent(idleVictim.session, {
-              forkId: idleVictim.forkId,
-              requestId: '',
-              state: 'failed',
-              forkTerminated: true,
-              reason: '同一会话打开了新的旁路视窗，当前空闲视窗已被回收（请重新打开 /btw）',
-            }),
-          )
         }
+      }
+
+      cancelSameConnPendingWakes(params.connId, params.forkId)
+
+      if (idleVictim !== undefined) {
+        closeFork(idleVictim.forkId)
+        input.sendToClient(
+          idleVictim.connId,
+          makeEvent(idleVictim.session, {
+            forkId: idleVictim.forkId,
+            requestId: '',
+            state: 'failed',
+            forkTerminated: true,
+            reason: '同一会话打开了新的旁路视窗，当前空闲视窗已被回收（请重新打开 /btw）',
+          }),
+        )
       }
 
       if (replacingPrev && prevForkId !== undefined) {

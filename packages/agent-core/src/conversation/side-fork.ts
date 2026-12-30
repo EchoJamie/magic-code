@@ -761,26 +761,27 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     const controller = new AbortController()
     const activeTurn: ActiveTurn = { requestId, controller, cancelledByUser: false }
     let timedOut = false
-    const timeoutTimer =
-      turnTimeoutMs > 0 && Number.isFinite(turnTimeoutMs)
-        ? setTimeout(() => {
-            timedOut = true
-            controller.abort()
-          }, turnTimeoutMs)
-        : undefined
-    timeoutTimer?.unref?.()
-
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
     let fork: SideFork | undefined
-    if (existing !== undefined) {
-      fork = existing
-      fork.active = activeTurn
-      fork.onEvicted = request.onState
-      fork.lastActiveAt = deps.now()
-      clearIdleTimer(fork)
-    } else {
-      initializing.set(forkId, { startedAt: deps.now(), turn: activeTurn })
-    }
     try {
+      timeoutTimer =
+        turnTimeoutMs > 0 && Number.isFinite(turnTimeoutMs)
+          ? setTimeout(() => {
+              timedOut = true
+              controller.abort()
+            }, turnTimeoutMs)
+          : undefined
+      timeoutTimer?.unref?.()
+
+      if (existing !== undefined) {
+        fork = existing
+        fork.active = activeTurn
+        fork.onEvicted = request.onState
+        fork.lastActiveAt = deps.now()
+        clearIdleTimer(fork)
+      } else {
+        initializing.set(forkId, { startedAt: deps.now(), turn: activeTurn })
+      }
       if (fork === undefined) {
         fork = await ensureFork(forkId, controller.signal, activeTurn)
         if (fork.active !== undefined && fork.active !== activeTurn) {
@@ -832,6 +833,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         return true
       }
 
+      if (settlePreStreamAbort()) return
       const loadedRefs = await loadEphemeralRefs(refs, controller.signal)
       if (settlePreStreamAbort()) return
       if (!loadedRefs.ok) {

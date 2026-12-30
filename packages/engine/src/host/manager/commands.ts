@@ -234,6 +234,7 @@ export function installCommands(ctx: ManagerContext): void {
   ): Executor | undefined {
     const desiredKey = JSON.stringify(switchReq ?? null)
     const desiredWorktreeKey = activeWorktreeRoot ?? ''
+    let matched: Executor | undefined
     for (const one of ctx.executors) {
       if (
         one.readonlyWake === true &&
@@ -243,10 +244,12 @@ export function installCommands(ctx: ManagerContext): void {
         !one.exited
       ) {
         if (
+          matched === undefined &&
           (one.readonlySwitchKey ?? 'null') === desiredKey &&
           (one.readonlyWorktreeKey ?? '') === desiredWorktreeKey
         ) {
-          return one
+          matched = one
+          continue
         }
         if (ctx.btw?.hasActiveForks(one) !== true) {
           one.run.stopping = true
@@ -255,14 +258,15 @@ export function installCommands(ctx: ManagerContext): void {
         }
       }
     }
-    return undefined
+    return matched
   }
 
   function retireIdleReadonlyBtwExecutors(session: string): void {
+    const targetRoot = workRoot(session)
     for (const one of ctx.executors) {
       if (
         one.readonlyWake === true &&
-        one.run.session === session &&
+        (one.run.session === session || (one.run.session !== null && workRoot(one.run.session) === targetRoot)) &&
         one.run.ended === undefined &&
         !one.run.stopping &&
         !one.exited &&
@@ -815,6 +819,9 @@ export function installCommands(ctx: ManagerContext): void {
       const res = ctx.worktree.leave === undefined
         ? { ok: false as const, error: '当前运行环境不支持离开 worktree' }
         : await ctx.worktree.leave({ session: sid, primaryRoot, workRoot: workRoot(sid) })
+      if (res.ok) {
+        retireIdleReadonlyBtwExecutors(sid)
+      }
       if (!conn.link.closed) {
         conn.link.send({
           t: 'ev', gen: null, event: {
@@ -837,7 +844,6 @@ export function installCommands(ctx: ManagerContext): void {
           },
         })
         if (res.ok) {
-          retireIdleReadonlyBtwExecutors(sid)
           const git = resolveGitObserver(options.coding).readContext(primaryRoot)
           conn.link.send({
             t: 'ev', gen: null, event: {

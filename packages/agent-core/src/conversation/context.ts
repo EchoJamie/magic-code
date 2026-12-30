@@ -248,17 +248,13 @@ export async function assembleContext(
       }
 
       const reasoning = reasoningPayloadOf(entry)
-      const hasIncompleteToolCalls = toolCalls.length < callsInRound.length
-      const isAnthropicPartialBatch =
-        reasoning?.reasoningState?.protocol === 'messages' && toolCalls.length > 0
-      const isResponsesDanglingPreamble =
-        input.advancePrune === false &&
-        reasoning?.reasoningState?.protocol === 'responses' &&
-        index === lastAssistantIndex &&
+      const hasPendingUnwrittenToolCalls =
         callsInRound.length === 0 &&
-        (reasoning.reasoningState.items?.length ?? 0) > 1
-      const dropReasoning =
-        (hasIncompleteToolCalls && !isAnthropicPartialBatch) || isResponsesDanglingPreamble
+        (entry.payload as { readonly hasToolCalls?: true } | undefined)?.hasToolCalls === true
+      const hasIncompleteToolCalls = toolCalls.length < callsInRound.length || hasPendingUnwrittenToolCalls
+      const isNonResponsesPartialBatch =
+        reasoning?.reasoningState?.protocol !== 'responses' && toolCalls.length > 0
+      const dropReasoning = hasIncompleteToolCalls && !isNonResponsesPartialBatch
       messages.push({
         role: 'assistant',
         content: await rawTextOf(entry.content, input.records),

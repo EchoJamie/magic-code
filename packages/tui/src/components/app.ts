@@ -389,6 +389,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
   const now = useLiveClock(panelRunning || pulsing)
 
   const inScreen = useRef(false)
+  const tearingDownRef = useRef(false)
   const presented = useRef(new Set<string>())
   const presentNotice = (shown: ShellView): (() => void) | undefined => {
     if (inScreen.current) return
@@ -409,7 +410,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
 
   const opening = useRef<ShellView['dock'] | null>(null)
   const openScreen = (): void => {
-    if (opening.current !== null || inScreen.current) return
+    if (tearingDownRef.current || opening.current !== null || inScreen.current) return
     opening.current = shell.getView().dock
     inScreen.current = true
 
@@ -451,6 +452,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
     }).catch(() => {}).finally(() => {
       inScreen.current = false
       if (!interrupted) opening.current = null
+      if (tearingDownRef.current) return
       const dock = shell.getView().dock
       if (dock.kind === 'picker' && dock.picker.reader !== undefined) openScreen()
       else presentNotice(shell.getView())
@@ -603,7 +605,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
 
   const openBtwScreen = (): void => {
     const openedForkId = shell.getBtw()?.forkId
-    if (inScreen.current || openedForkId === undefined) return
+    if (tearingDownRef.current || inScreen.current || openedForkId === undefined) return
     inScreen.current = true
     btwSyncClosingRef.current = false
     const abortScreen = new AbortController()
@@ -627,6 +629,11 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
       btwSyncClosingRef.current = false
       onSuspendChange?.(null)
       inScreen.current = false
+      if (tearingDownRef.current) {
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = false
+        return
+      }
       if (reopenBtwAfterCloseRef.current && shell.getBtw() !== null) {
         reopenBtwAfterCloseRef.current = false
         openScreenAfterCloseRef.current = false
@@ -643,7 +650,15 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
         presentNotice(shell.getView())
       }
     })
-    onSuspendChange?.({ done, abort: () => abortScreen.abort() })
+    onSuspendChange?.({
+      done,
+      abort: () => {
+        tearingDownRef.current = true
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = false
+        abortScreen.abort()
+      },
+    })
   }
 
   const feed = (key: ShellKey): void => {
@@ -656,6 +671,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
     const effect = shell.key(key.kind === 'up' || key.kind === 'down' ? { ...key, columns: stdout.columns ?? columns } : key)
     if (effect.exit) exit()
     if (effect.btw === true) {
+      if (tearingDownRef.current) return
       openScreenAfterCloseRef.current = false
       if (inScreen.current) {
         btwSyncClosingRef.current = false
@@ -664,6 +680,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
         openBtwScreen()
       }
     } else if (effect.screen === true) {
+      if (tearingDownRef.current) return
       if (inScreen.current) {
         reopenBtwAfterCloseRef.current = false
         openScreenAfterCloseRef.current = true

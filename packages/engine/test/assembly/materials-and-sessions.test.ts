@@ -227,6 +227,7 @@ describe('分离思考记录往返、AI 标题装配接线与会话工作区锚�
       for await (const entry of store.readEntries('s1')) entries.push(entry)
       const assistants = entries.filter(e => e.kind === 'assistant')
       expect(assistants[0]?.payload).toEqual({
+        hasToolCalls: true,
         reasoning: '先读文件',
         reasoningState: { protocol: 'chat-completions', endpoint: 'https://api.minimax.cn/v1', provider: 'minimax', model, details: [expected] },
       })

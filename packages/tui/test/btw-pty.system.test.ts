@@ -181,7 +181,11 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
         // 1) 单次 write 粘包发送 `/btw\r\x1b[27u`（打开 /btw 后同一 chunk 紧跟 Kitty Esc）：
         //    Esc 必须路由给 /btw 关闭备用屏，绝不可落入主界面误触发在途主任务 stop()！
         pty.write('/btw\r\u001b[27u')
-        while (Date.now() < deadline && (rawOut.match(/\u001b\[\?1049l/g) ?? []).length < 1) {
+        while (
+          Date.now() < deadline &&
+          ((rawOut.match(/\u001b\[\?1049l/g) ?? []).length < 1 ||
+            rawOut.lastIndexOf('\u001b[?2004h') < rawOut.lastIndexOf('\u001b[?1049l'))
+        ) {
           await Bun.sleep(20)
         }
         expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)

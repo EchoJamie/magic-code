@@ -1509,6 +1509,27 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
     )
     expect(shell.getBtw()?.terminated).toBe(true)
 
+    // 8. 已处于 terminated 状态时，后续 session.changed(archived:true) 不覆盖原终止提示
+    const spy2 = createSpyTransport()
+    const shell2 = createShell(spy2.transport, { magicBase: '/tmp/magic-btw-r8' })
+    activateSession(spy2)
+    typeText(shell2, '/btw 断连后再收归档通知')
+    shell2.key({ kind: 'enter' })
+    shell2.disconnected('连接中断')
+    const disconnectedNote = shell2.getBtw()?.note
+    expect(shell2.getBtw()?.terminated).toBe(true)
+    expect(disconnectedNote).toContain('连接中断')
+    spy2.emit(
+      event('session.changed', {
+        session: TEST_SESSION,
+        archived: true,
+        canArchive: false,
+        terminalOpen: false,
+      }),
+    )
+    expect(shell2.getBtw()?.note).toBe(disconnectedNote)
+
+    shell2.dispose()
     shell.dispose()
   })
 })

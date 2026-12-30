@@ -341,7 +341,9 @@ describe('判据 1 · 落取回环', () => {
         provider: 'local', model: 'm', protocol: 'responses', endpoint: 'http://localhost:9000/api',
         items: [{ type: 'reasoning', id: 'r1', encrypted_content: 'opaque-state', summary: [] }],
       } }
+      const toolCallReasoning: AssistantPayload = { reasoning: '准备调用工具', hasToolCalls: true }
       records.appendEntry({ kind: 'assistant', content: { text: '工具前的正文' }, at, payload: protocolReasoning })
+      records.appendEntry({ kind: 'assistant', content: { text: '带标记的工具轮' }, at, payload: toolCallReasoning })
       // 不带载荷的 `assistant` 照旧（**既有条目一字不动**：旧写入路径产出的行与新路径逐字同形）
       records.appendEntry({ kind: 'assistant', content: { text: '没有思考的一轮' }, at })
 
@@ -349,6 +351,7 @@ describe('判据 1 · 落取回环', () => {
         { foo: 1 }, // 别的东西——载荷不是杂物抽屉
         {}, // 空载荷＝「没有载荷」写错了地方（与 `user` 那条同一姿势）
         { reasoning: 3 }, // 形状不对：那一格是**文字**
+        { reasoning: '想过了', hasToolCalls: false }, // 仅允许缺席或 true
         { reasoning: '想过了', reasoningState: {} },
         { reasoning: '想过了', reasoningState: { provider: 'mm', model: '', details: [] } },
         { reasoning: '想过了', reasoningState: { provider: 'mm', model: 'm', details: ['bad'] } },
@@ -356,7 +359,7 @@ describe('判据 1 · 落取回环', () => {
         { reasoning: '想过了', reasoningState: { provider: 'mm', model: 'm', protocol: 'responses' } },
         { reasoning: '想过了', reasoningState: { provider: 'mm', model: 'm', protocol: 'invalid', endpoint: 'https://example.com', items: [] } },
         { reasoning: '想过了', reasoningState: { provider: 'mm', model: 'm', items: ['invalid'] } },
-        { reasoning: '想过了', extra: 1 }, // 多带一位：只许 `reasoning` 这一个键
+        { reasoning: '想过了', extra: 1 }, // 多带一位：只许合法键
       ]) {
         expect(() =>
           records.appendEntry({
@@ -372,8 +375,8 @@ describe('判据 1 · 落取回环', () => {
       const afterAssistant: Entry[] = []
       for await (const entry of records.readEntries(SESSION)) afterAssistant.push(entry)
       const landed = afterAssistant.filter((entry) => entry.kind === 'assistant')
-      expect(landed.map((entry) => entry.payload)).toEqual([reasoning, protocolReasoning, undefined])
-      expect(landed.map((entry) => entry.content)).toEqual([{ text: '看完了' }, { text: '工具前的正文' }, { text: '没有思考的一轮' }])
+      expect(landed.map((entry) => entry.payload)).toEqual([reasoning, protocolReasoning, toolCallReasoning, undefined])
+      expect(landed.map((entry) => entry.content)).toEqual([{ text: '看完了' }, { text: '工具前的正文' }, { text: '带标记的工具轮' }, { text: '没有思考的一轮' }])
       expect(() =>
         records.appendEntry({
           kind: 'tool-result',

@@ -1243,7 +1243,17 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
     })
     expect(abortStates.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: false })
 
-    // 7. context.ts：Anthropic 部分工具批次保留 reasoningState；OpenAI responses 只读悬空多推理前导剥离
+    // 7. context.ts：Anthropic/DeepSeek 部分工具批次保留思考载荷；Responses 完成态多推理项保留、hasToolCalls 前导剥离；ref.through=null 拒止
+    const nullThrough: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-sess-null',
+      requestId: 'rs-null',
+      text: '@self',
+      refs: [{ kind: 'session', at: 0, marker: '@self', source: DEFAULT_TEST_SESSION, through: null as never }],
+      onState: (s) => nullThrough.push(s),
+    })
+    expect(nullThrough.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: true })
+
     const anthStage = makeStage()
     anthStage.records.appendEntry({
       kind: 'assistant',
@@ -1286,10 +1296,54 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
     })
     expect(anthMsgs.find((m) => m.role === 'assistant')?.reasoningState?.protocol).toBe('messages')
 
-    const oaiStage = makeStage()
-    oaiStage.records.appendEntry({
+    const dsStage = makeStage()
+    dsStage.records.appendEntry({
       kind: 'assistant',
-      content: { text: 'preamble' },
+      content: { text: '' },
+      payload: {
+        reasoning: 'ds-thinking',
+        reasoningState: {
+          provider: 'deepseek',
+          model: 'deepseek-reasoner',
+          protocol: 'chat-completions',
+          endpoint: 'https://api.deepseek.com/v1',
+        },
+      },
+      at: 1,
+    })
+    dsStage.records.appendEntry({
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: 'tc_d1', name: 'read', args: { path: 'a.ts' } },
+      at: 2,
+    })
+    dsStage.records.appendEntry({
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: 'tc_d2', name: 'exec', args: { command: 'ls' } },
+      at: 3,
+    })
+    dsStage.records.appendEntry({
+      kind: 'tool-result',
+      content: { text: 'ok' },
+      payload: { call: 'tc_d1', ok: true, output: { text: 'ok' } },
+      at: 4,
+    })
+    const dsMsgs = await assembleContext({
+      records: dsStage.records,
+      session: DEFAULT_TEST_SESSION,
+      systemPrompt: 'sys',
+      advancePrune: false,
+    })
+    const dsAssistant = dsMsgs.find((m) => m.role === 'assistant')
+    expect(dsAssistant?.reasoning).toBe('ds-thinking')
+    expect(dsAssistant?.reasoningState?.protocol).toBe('chat-completions')
+
+    // OpenAI responses：已完成的多推理项纯文本轮（无 hasToolCalls）必须保留 reasoningState
+    const oaiCompleteStage = makeStage()
+    oaiCompleteStage.records.appendEntry({
+      kind: 'assistant',
+      content: { text: 'done' },
       payload: {
         reasoning: 'r1+r2',
         reasoningState: {
@@ -1305,12 +1359,38 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
       },
       at: 1,
     })
-    const oaiMsgs = await assembleContext({
-      records: oaiStage.records,
+    const oaiCompleteMsgs = await assembleContext({
+      records: oaiCompleteStage.records,
       session: DEFAULT_TEST_SESSION,
       systemPrompt: 'sys',
       advancePrune: false,
     })
-    expect(oaiMsgs.find((m) => m.role === 'assistant')?.reasoningState).toBeUndefined()
+    expect(oaiCompleteMsgs.find((m) => m.role === 'assistant')?.reasoningState?.protocol).toBe('responses')
+
+    // OpenAI responses：gateToolBatch 尚未落账 tool-call 前的悬空前导（hasToolCalls: true，即使仅 1 个推理项）必须剥离 reasoningState
+    const oaiDanglingStage = makeStage()
+    oaiDanglingStage.records.appendEntry({
+      kind: 'assistant',
+      content: { text: 'preamble' },
+      payload: {
+        reasoning: 'r1',
+        hasToolCalls: true,
+        reasoningState: {
+          provider: 'openai',
+          model: 'gpt-5',
+          protocol: 'responses',
+          endpoint: 'https://api.openai.com/v1',
+          items: [{ type: 'reasoning', id: 'rs_only', encrypted_content: 'e1', summary: [] }],
+        },
+      },
+      at: 1,
+    })
+    const oaiDanglingMsgs = await assembleContext({
+      records: oaiDanglingStage.records,
+      session: DEFAULT_TEST_SESSION,
+      systemPrompt: 'sys',
+      advancePrune: false,
+    })
+    expect(oaiDanglingMsgs.find((m) => m.role === 'assistant')?.reasoningState).toBeUndefined()
   })
 })

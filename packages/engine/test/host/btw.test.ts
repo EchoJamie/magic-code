@@ -607,4 +607,51 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       beforeFirstToken: true,
     })
   })
+
+  test('beginPendingWake 拒绝同连接在途 Fork 与重复 requestId；bindFork 仅在准入通过后取消同连接陈旧 pendingWakes', () => {
+    const delivered = new Map<number, Extract<KernelEvent, { kind: 'btw.state' }>[]>()
+    const btw = createBtwController({
+      now: () => 2000,
+      sendToClient: (connId, event) => {
+        const list = delivered.get(connId) ?? []
+        list.push(event)
+        delivered.set(connId, list)
+      },
+      closeOnExecutor: () => {},
+    })
+    const { executor: exec1 } = fakeExecutor(1, 's-pw')
+    const { executor: exec2 } = fakeExecutor(2, 's-other')
+
+    // 1. 同连接已有在途 forkId 时，beginPendingWake 必须拒绝且不发送取消
+    expect(btw.bindFork({ forkId: 'f-busy', connId: 10, session: 's-pw', executor: exec1, requestId: 'r-busy' })).toEqual({ ok: true })
+    expect(btw.beginPendingWake({ forkId: 'f-busy', connId: 10, session: 's-pw', requestId: 'r-next' }).ok).toBe(false)
+    expect(delivered.get(10)).toBeUndefined()
+
+    // 2. 同连接同 forkId 重复 requestId 对 pendingWake 必须拒绝，原排队令牌继续有效
+    const w1 = btw.beginPendingWake({ forkId: 'f-dup-pw', connId: 11, session: 's-pw', requestId: 'r-dup-pw' })
+    expect(w1.ok).toBe(true)
+    if (!w1.ok) return
+    expect(btw.beginPendingWake({ forkId: 'f-dup-pw', connId: 11, session: 's-pw', requestId: 'r-dup-pw' }).ok).toBe(false)
+    expect(btw.bindFork({ forkId: 'f-dup-pw', connId: 11, session: 's-pw', executor: exec1, requestId: 'r-dup-pw' }).ok).toBe(false)
+    expect(delivered.get(11)).toBeUndefined()
+
+    // 3. s-pw 容量已满（2 个在途）时，bindFork 拒绝不得提前清空 conn 12 的 pendingWake
+    expect(btw.bindFork({ forkId: 'f-busy-2', connId: 13, session: 's-pw', executor: exec1, requestId: 'r-busy-2' })).toEqual({ ok: true })
+    const wCap = btw.beginPendingWake({ forkId: 'f-stale-other', connId: 12, session: 's-other', requestId: 'r-so' })
+    expect(wCap.ok).toBe(true)
+    if (!wCap.ok) return
+    expect(btw.bindFork({ forkId: 'f-cap-blocked', connId: 12, session: 's-pw', executor: exec1, requestId: 'r-cb' }).ok).toBe(false)
+    expect(delivered.get(12)).toBeUndefined()
+
+    // 4. 准入通过后，bindFork 取消并通知同连接全部陈旧 pendingWakes（含同 forkId 与其他 forkId）
+    const wSame = btw.beginPendingWake({ forkId: 'f-hot', connId: 11, session: 's-other', requestId: 'r-hot-old' })
+    expect(wSame.ok).toBe(true)
+    if (!wSame.ok) return
+    expect(btw.bindFork({ forkId: 'f-hot', connId: 11, session: 's-other', executor: exec2, requestId: 'r-hot-new' })).toEqual({ ok: true })
+    expect(btw.consumePendingWake('f-dup-pw', w1.token)).toBe(false)
+    expect(btw.consumePendingWake('f-hot', wSame.token)).toBe(false)
+    const conn11Events = delivered.get(11) ?? []
+    expect(conn11Events.some((e) => e.data.forkId === 'f-dup-pw' && e.data.requestId === 'r-dup-pw' && e.data.forkTerminated === true && e.data.beforeFirstToken === true)).toBe(true)
+    expect(conn11Events.some((e) => e.data.forkId === 'f-hot' && e.data.requestId === 'r-hot-old' && e.data.forkTerminated === undefined && e.data.beforeFirstToken === true)).toBe(true)
+  })
 })

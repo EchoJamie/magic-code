@@ -204,7 +204,7 @@ export async function readSessionRefEntry(
       throw new Error(`会话引用 ${ref.marker} 已不可读取；草稿保留`)
     }
     const latest = (await records.readEntriesBack(ref.source, undefined, 1)).at(-1)?.id ?? 0
-    through = ref.through ?? latest
+    through = ref.through === undefined ? latest : ref.through
     if (!Number.isSafeInteger(through) || through < 0 || through > latest) {
       throw new Error(`会话引用 ${ref.marker} 的保存范围无效；请重新选择来源`)
     }

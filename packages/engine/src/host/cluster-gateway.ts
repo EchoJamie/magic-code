@@ -718,10 +718,13 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         const btwData = msg.event.data
         const fork = state.openBtwForks.get(btwData.forkId)
         if (fork !== undefined) {
+          const isCurrentTurn =
+            msg.event.session === fork.session && btwData.requestId === fork.activeRequestId
           if (
-            btwData.state === 'thinking' ||
-            btwData.state === 'streaming' ||
-            btwData.state === 'completed'
+            isCurrentTurn &&
+            (btwData.state === 'thinking' ||
+              btwData.state === 'streaming' ||
+              btwData.state === 'completed')
           ) {
             fork.previous = undefined
             for (const id of [...state.openBtwForks.keys()]) {
@@ -729,27 +732,26 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             }
           }
           if (
+            isCurrentTurn &&
             btwData.state === 'streaming' &&
             btwData.delta !== undefined &&
-            btwData.delta.trim() !== '' &&
-            fork.activeRequestId === btwData.requestId
+            btwData.delta.trim() !== ''
           ) {
             fork.hasStreamedToken = true
           } else if (
-            btwData.state === 'completed' ||
-            btwData.state === 'cancelled' ||
-            btwData.state === 'failed'
+            isCurrentTurn &&
+            (btwData.state === 'completed' ||
+              btwData.state === 'cancelled' ||
+              btwData.state === 'failed')
           ) {
-            if (fork.activeRequestId === btwData.requestId) {
-              if (
-                btwData.state === 'completed' ||
-                (btwData.beforeFirstToken !== true && fork.hasStreamedToken)
-              ) {
-                fork.hasCommittedTurn = true
-              }
-              fork.activeRequestId = undefined
-              fork.hasStreamedToken = false
+            if (
+              btwData.state === 'completed' ||
+              (btwData.beforeFirstToken !== true && fork.hasStreamedToken)
+            ) {
+              fork.hasCommittedTurn = true
             }
+            fork.activeRequestId = undefined
+            fork.hasStreamedToken = false
           }
           const droppedUncommittedFirstTurn =
             (btwData.state === 'failed' || btwData.state === 'cancelled') &&

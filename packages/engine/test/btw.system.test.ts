@@ -25,11 +25,19 @@ import {
   NATIVE_PROTOCOL,
   SOFTWARE_VERSION,
   resolveMagicHome,
+  type ClusterNodeId,
+  type ClusterPeerStatus,
   type ExecutorToManager,
   type KernelEvent,
   type ManagerToClient,
   type ManagerToExecutor,
+  type Wire,
+  type WorkContextSnapshot,
 } from '@magic/protocol'
+import { createClusterGateway } from '../src/host/cluster-gateway.ts'
+import { createClientConnections } from '../src/host/connections.ts'
+import type { ManagerContext } from '../src/host/manager/context.ts'
+import type { Link } from '../src/host/wire.ts'
 import {
   createProcessLauncher,
   createRecordsStore,
@@ -3142,4 +3150,239 @@ setInterval(() => {}, 10000);
       .filter((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkTerminated === true)
     expect(ghostAfterSwitch).toEqual([])
   }, 30_000)
+
+  test('Cluster 网关：迟到的旧会话/旧请求 streaming/completed 不得抹除 F1.previous 或误删并发新 F2', async () => {
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const gwMagic = createTempMagic(clusterCleanups, 'btw-late', 'entry')
+    mkdirSync(gwMagic.base, { recursive: true })
+    const store = createRecordsStore({ dataDir: gwMagic.base, workspace: [gwMagic.home] })
+    clusterCleanups.push(() => store.close())
+
+    const selfId = 'a'.repeat(64)
+    const peerId = 'b'.repeat(64)
+    const peerStatus: ClusterPeerStatus = {
+      nodeId: peerId,
+      name: 'worker',
+      paired: true,
+      state: 'online',
+      enabled: true,
+    }
+    const localCtx: WorkContextSnapshot = {
+      origin: {
+        nodeId: selfId,
+        nodeName: 'local',
+        dataLocation: gwMagic.base,
+        serviceInstance: 'lsvc',
+        isRemote: false,
+      },
+      workspace: [gwMagic.home],
+      projectRules: [],
+    }
+    const conns = createClientConnections(() => {})
+    let remoteEnd!: Link<Wire>
+    const gw = createClusterGateway({
+      options: { magic: gwMagic },
+      now: () => 50_000,
+      stopped: false,
+      store,
+      connections: conns,
+      nodeName: 'local',
+      identity: {
+        protocol: NATIVE_PROTOCOL,
+        version: SOFTWARE_VERSION,
+        source: softwareSource(),
+        serviceInstance: 'lsvc',
+        base: gwMagic.base,
+        nodeId: selfId,
+      },
+      diagnosticLog: { write() {} },
+      currentRevision: () => 1,
+      runsView: () => [],
+      detachForSwitch: () => {},
+      async switchLocalTarget(
+        conn: { readonly link: Link<ManagerToClient> },
+        hooks: {
+          onBeforeAttach?: (ctx: WorkContextSnapshot) => void
+          onAfterAttach?: (ctx: WorkContextSnapshot) => void
+        },
+      ) {
+        hooks.onBeforeAttach?.(localCtx)
+        conn.link.send({ t: 'target', gen: 1, session: null })
+        hooks.onAfterAttach?.(localCtx)
+        return { ok: true as const, context: localCtx }
+      },
+      cluster: {
+        getSelfNodeId: () => selfId,
+        getPeer: (id: ClusterNodeId) => (id === peerId ? peerStatus : undefined),
+        getProjection: () => ({
+          nodeId: selfId,
+          listen: { enabled: false, host: '127.0.0.1', port: 0 },
+          listening: false,
+          peers: [peerStatus],
+        }),
+        onPeerState: () => () => {},
+        onPeerConnectionReplaced: () => () => {},
+        reconnectNow: async () => {},
+      },
+      router: {
+        openStream: async () => {
+          const [a, b] = localLinks<Wire, Wire>()
+          remoteEnd = b
+          b.onMessage((m) => {
+            if (m.t === 'hello') {
+              b.send({
+                t: 'welcome',
+                identity: {
+                  protocol: NATIVE_PROTOCOL,
+                  version: SOFTWARE_VERSION,
+                  source: softwareSource(),
+                  serviceInstance: 'rsvc',
+                  base: '/r/.magic',
+                  nodeId: peerId,
+                },
+                conn: 1,
+                base: '/r/.magic',
+                mcp: [],
+                revision: 1,
+                runs: [],
+                notices: [],
+                workContext: {
+                  origin: {
+                    nodeId: peerId,
+                    nodeName: 'worker',
+                    dataLocation: '/r/.magic',
+                    serviceInstance: 'rsvc',
+                    isRemote: true,
+                  },
+                  workspace: ['/r/ws'],
+                  projectRules: [],
+                },
+              } as unknown as Wire)
+            }
+          })
+          return { ok: true, streamId: 'st-late', link: a }
+        },
+        callRpc: async () => ({ ok: false, code: 'PEER_OFFLINE', error: 'unused' }),
+      },
+    } as unknown as ManagerContext)
+    clusterCleanups.push(() => gw.close())
+
+    const [clientEnd, serverEnd] = localLinks<Wire, Wire>()
+    const clientReceived: Wire[] = []
+    clientEnd.onMessage((m) => clientReceived.push(m))
+
+    const helloRes = await gw.handlePreClientHello(serverEnd, {
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: gwMagic.home,
+      nodeId: peerId,
+    })
+    expect(helloRes.action).toBe('remote-attached')
+    if (helloRes.action !== 'remote-attached') return
+    const { conn } = helloRes
+
+    // 1. F1 在 s1 上提交一轮（R1）
+    await gw.handleClientMessage(conn, {
+      t: 'cmd',
+      gen: null,
+      cmd: { type: 'btw.ask', session: 's1', forkId: 'F1', requestId: 'R1', text: 'turn 1' },
+    })
+    remoteEnd.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: 50_001,
+        session: 's1',
+        kind: 'btw.state',
+        data: { forkId: 'F1', requestId: 'R1', state: 'streaming', delta: 'ok' },
+      },
+    } as unknown as Wire)
+    remoteEnd.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: 50_002,
+        session: 's1',
+        kind: 'btw.state',
+        data: { forkId: 'F1', requestId: 'R1', state: 'completed' },
+      },
+    } as unknown as Wire)
+
+    // 2. 切会话复用 F1 发起 R2 (s2)，同时开立并发新 F2 (s2, R3)
+    await gw.handleClientMessage(conn, {
+      t: 'cmd',
+      gen: null,
+      cmd: { type: 'btw.ask', session: 's2', forkId: 'F1', requestId: 'R2', text: 'move s2' },
+    })
+    await gw.handleClientMessage(conn, {
+      t: 'cmd',
+      gen: null,
+      cmd: { type: 'btw.ask', session: 's2', forkId: 'F2', requestId: 'R3', text: 'other fork' },
+    })
+
+    // 3. 迟到的旧 F1/R1 (s1) streaming 与 completed 帧抵达：不得清除 F1.previous，也不得删除 F2
+    remoteEnd.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: 50_003,
+        session: 's1',
+        kind: 'btw.state',
+        data: { forkId: 'F1', requestId: 'R1', state: 'streaming', delta: 'stale' },
+      },
+    } as unknown as Wire)
+    remoteEnd.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: 50_004,
+        session: 's1',
+        kind: 'btw.state',
+        data: { forkId: 'F1', requestId: 'R1', state: 'completed' },
+      },
+    } as unknown as Wire)
+
+    // 4. R2 首字前失败 -> F1 应回滚至 s1 (previous)，且 F2 仍保留在 openBtwForks
+    remoteEnd.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: 50_005,
+        session: 's2',
+        kind: 'btw.state',
+        data: { forkId: 'F1', requestId: 'R2', state: 'failed', beforeFirstToken: true, reason: 'pre-bind fail' },
+      },
+    } as unknown as Wire)
+
+    const beforeSwitch = clientReceived.length
+    await gw.handleClientMessage(conn, {
+      t: 'target.switch',
+      requestId: 'sw-late',
+      workspace: gwMagic.home,
+    })
+    await waitUntil(
+      () => clientReceived.some((m) => m.t === 'target.switched' && m.requestId === 'sw-late'),
+      'sw-late 完成',
+    )
+    const terminated = clientReceived
+      .slice(beforeSwitch)
+      .filter((m): m is Extract<Wire, { t: 'ev' }> => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkTerminated === true)
+      .map((m) => ({ session: m.event.session, forkId: m.event.kind === 'btw.state' ? m.event.data.forkId : '' }))
+    expect(terminated).toContainEqual({ session: 's1', forkId: 'F1' })
+    expect(terminated).toContainEqual({ session: 's2', forkId: 'F2' })
+  })
 })

@@ -705,7 +705,11 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
     cleaned = true
     detachSignals()
     host.signal?.removeEventListener('abort', onStreamEnd)
-    parser.close()
+    try {
+      parser.close()
+    } catch {
+      // 终端关闭/解析器收尾异常时继续执行其余清理，避免泄漏监听与备用屏状态
+    }
     stdin.off('data', onData)
     for (const ev of ['end', 'close', 'error'] as const) stdin.off(ev, onStreamEnd)
     stdout.off('resize', nudge)

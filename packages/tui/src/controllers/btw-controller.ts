@@ -503,7 +503,7 @@ export function createBtwController(deps: BtwControllerDeps) {
   }
 
   const onSessionChanged = (view: ShellView, data: EventDataOf['session.changed']): void => {
-    if (current === null) return
+    if (current === null || current.terminated === true) return
     if (!view.archived && !(data.archived && data.session === current.session)) return
     backendClosed = true
     const next = terminateBtwSession(
