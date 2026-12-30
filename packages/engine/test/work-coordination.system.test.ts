@@ -978,9 +978,53 @@ describe('会话首条选模型、宿主重开、路由竞态与 v10→v11 迁�
       )
       expect(f.members().find(m => m.name === 'coordinator')?.model).toMatchObject({ choice: 'cantrip', model: 'entry-model' })
       expect(f.members().find(m => m.name === 'w-after-companion')?.model).toMatchObject({ choice: 'cantrip', model: 'entry-model' })
+
+      // 5. 修改 config.json 的 cantrip 映射后，companion.model.switch 仅调 reasoning 保持运行中会话原锁定模型不漂移
+      const updatedCfg = JSON.parse(await Bun.file(cfgPath).text()) as { models: Record<string, unknown> }
+      writeFileSync(cfgPath, JSON.stringify({
+        ...updatedCfg,
+        models: { ...updatedCfg.models, cantrip: { provider: 'controlled', model: 'changed-model' } },
+      }))
+      observer.send({ t: 'companion.model.switch', request: 'sw-reason-only', session, model: { reasoning: { mode: 'off' } } })
+      const switchedReason = await waitUntil(
+        () => observer.received.find(m => m.t === 'companion.result' && m.request === 'sw-reason-only'),
+        '伴侣仅切思考完成',
+      )
+      expect(switchedReason).not.toHaveProperty('error')
+      expect(f.members().find(m => m.name === 'coordinator')?.model).toMatchObject({
+        choice: 'cantrip',
+        model: 'entry-model',
+        reasoning: { mode: 'off' },
+      })
       expect(f.errors).toEqual([])
     } finally {
       await runCleanups(cleanups)
     }
   }, 25_000)
+
+  test('未用预热件遇到首条 input.submit 携带不可用 model 时让位并 fail-closed，绝不静默跑在默认模型上', async () => {
+    const f = await collaborationEngineRuntime('prewarm-invalid-model', () => ({ text: 'SHOULD_NOT_RUN' }), {
+      defaultTier: null,
+    })
+    try {
+      // 等待客户端连上后的空白预热执行者就绪，再从配置中移除 arcane 映射
+      await f.wait('预热执行者就绪', () => f.manager.executors().some(e => e.session === null))
+      const cfgPath = join(f.magic.base, 'config.json')
+      const rawCfg = JSON.parse(await Bun.file(cfgPath).text()) as { models: Record<string, unknown> }
+      delete rawCfg.models['default']
+      delete rawCfg.models['arcane']
+      writeFileSync(cfgPath, JSON.stringify(rawCfg))
+
+      f.client.send({ type: 'input.submit', text: '应当因 arcane 未配置而失败', model: { choice: 'arcane' } })
+      await f.wait('新执行者 fail-closed 退出', () =>
+        f.manager.runs().some(r => r.reason?.includes('Arcane 尚未配置') === true)
+        || f.lines.some(line => line.includes('Arcane 尚未配置')),
+      )
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(f.calls).toEqual([])
+      expect(f.manager.runs().some(r => r.reason?.includes('Arcane 尚未配置') === true) || f.lines.some(line => line.includes('Arcane 尚未配置'))).toBe(true)
+    } finally {
+      await f.close()
+    }
+  }, 20_000)
 })

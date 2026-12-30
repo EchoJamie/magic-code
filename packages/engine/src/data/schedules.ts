@@ -11,6 +11,7 @@ import type { Database } from 'bun:sqlite'
 import type {
   ModelChoice,
   ModelSwitchRequest,
+  ReasoningSetting,
   ScheduleInboxStatus,
   ScheduleRecord,
   ScheduleRunFinalOutcome,
@@ -198,14 +199,76 @@ type ScheduleRunRow = {
   readonly model_name: string | null
 }
 
+const VALID_MODEL_CHOICES: readonly ModelChoice[] = ['cantrip', 'spell', 'arcane']
+const VALID_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'auto', 'minimal'] as const
+
+function parseStoredReasoning(raw: unknown): ReasoningSetting | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const obj = raw as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'mode' && key !== 'level' && key !== 'budgetTokens') return undefined
+  }
+  if (obj.mode === 'default' || obj.mode === 'off') {
+    if (obj.level !== undefined || obj.budgetTokens !== undefined) return undefined
+    return { mode: obj.mode }
+  }
+  if (obj.mode === 'level') {
+    if (obj.budgetTokens !== undefined) return undefined
+    if (typeof obj.level !== 'string' || !(VALID_REASONING_LEVELS as readonly string[]).includes(obj.level)) return undefined
+    return { mode: 'level', level: obj.level as (typeof VALID_REASONING_LEVELS)[number] }
+  }
+  if (obj.mode === 'budget') {
+    if (obj.level !== undefined) return undefined
+    if (typeof obj.budgetTokens !== 'number' || !Number.isSafeInteger(obj.budgetTokens) || obj.budgetTokens <= 0) return undefined
+    return { mode: 'budget', budgetTokens: obj.budgetTokens }
+  }
+  return undefined
+}
+
+function parseStoredModel(raw: string | null): ModelSwitchRequest | undefined {
+  if (raw === null) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const obj = parsed as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'choice' && key !== 'reasoning') return undefined
+  }
+  let choice: ModelChoice | undefined
+  if (obj.choice !== undefined) {
+    if (typeof obj.choice !== 'string' || !(VALID_MODEL_CHOICES as readonly string[]).includes(obj.choice)) return undefined
+    choice = obj.choice as ModelChoice
+  }
+  let reasoning: ReasoningSetting | undefined
+  if (obj.reasoning !== undefined) {
+    reasoning = parseStoredReasoning(obj.reasoning)
+    if (reasoning === undefined) return undefined
+  }
+  if (choice === undefined && reasoning === undefined) return undefined
+  return {
+    ...(choice === undefined ? {} : { choice }),
+    ...(reasoning === undefined ? {} : { reasoning }),
+  }
+}
+
+function parseStoredChoice(raw: string | null): ModelChoice | undefined {
+  if (raw === null || !(VALID_MODEL_CHOICES as readonly string[]).includes(raw)) return undefined
+  return raw as ModelChoice
+}
+
 function scheduleOfRow(row: ScheduleRow): ScheduleRecord {
+  const model = parseStoredModel(row.model_json)
   return {
     id: row.id,
     title: row.title,
     workspace: row.workspace,
     prompt: row.prompt,
     trigger: JSON.parse(row.trigger_json) as ScheduleTrigger,
-    ...(row.model_json === null ? {} : { model: JSON.parse(row.model_json) as ModelSwitchRequest }),
+    ...(model === undefined ? {} : { model }),
     status: row.status as ScheduleStatus,
     consecutiveFailures: row.consecutive_failures,
     nextRunAt: row.next_run_at,
@@ -218,6 +281,7 @@ function scheduleOfRow(row: ScheduleRow): ScheduleRecord {
 }
 
 function runOfRow(row: ScheduleRunRow): ScheduleRunRecord {
+  const modelChoice = parseStoredChoice(row.model_choice)
   return {
     id: row.id,
     scheduleId: row.schedule_id,
@@ -230,7 +294,7 @@ function runOfRow(row: ScheduleRunRow): ScheduleRunRecord {
     error: row.error,
     inboxStatus: row.inbox_status as ScheduleInboxStatus,
     promotedAt: row.promoted_at,
-    ...(row.model_choice === null ? {} : { modelChoice: row.model_choice as ModelChoice }),
+    ...(modelChoice === undefined ? {} : { modelChoice }),
     ...(row.model_provider === null ? {} : { modelProvider: row.model_provider }),
     ...(row.model_name === null ? {} : { modelName: row.model_name }),
   }

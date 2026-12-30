@@ -18,7 +18,7 @@ import {
   type StopPhase,
   type WorkOrigin,
 } from '@magic/protocol'
-import { resolveConnection } from '@magic/agent-core'
+import { resolveModelSource } from '@magic/agent-core'
 import { configStamp, loadConfig, loadNetworkFile, watchConfig, watchNetwork } from '../state/index.ts'
 import { query as observe, tierForModel } from '../state/observation.ts'
 import { canAutoConsume, createRecordsStore, prepareRecordsDir } from '../data/index.ts'
@@ -602,11 +602,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         const loaded = loadConfig({ magic: options.magic })
         const providerConfig = loaded.config.providers[summary.modelProvider]
         if (providerConfig !== undefined) {
-          const resolved = resolveConnection({
-            providerId: summary.modelProvider,
-            config: providerConfig,
-            env: lateHooks.environmentFor(session)?.env ?? {},
-          })
+          const source = resolveModelSource(providerConfig, summary.model)
           const choice = summary.modelChoice ?? tierForModel(
             loaded.config.models,
             summary.modelProvider,
@@ -623,8 +619,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
             choice,
             provider: summary.modelProvider,
             model: summary.model,
-            protocol: resolved.config.protocol ?? 'responses',
-            endpoint: resolved.baseURL,
+            protocol: source.protocol,
+            endpoint: source.endpoint,
             ...(reasoning === undefined ? {} : { reasoning }),
           }
         }

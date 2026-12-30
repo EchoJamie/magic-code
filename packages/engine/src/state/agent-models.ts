@@ -41,8 +41,17 @@ export function resolveModelChoice(input: {
       selection = { choice: request.choice, ...mapping, ...(request.reasoning === undefined
         ? changed ? {} : selection?.reasoning === undefined ? {} : { reasoning: selection.reasoning }
         : { reasoning: request.reasoning }) }
-    } else if (selection !== undefined) selection = { ...selection, reasoning: request.reasoning }
-    else return { ok: false, reason: '当前还没有模型；请先在 /model 选择模型档位' }
+    } else {
+      if (selection === undefined && input.newAgent) {
+        // 新建 Agent 或其继承档位已被移除时，仅修改 reasoning 仍应回落到统一默认档位再应用思考参数。
+        const choice = effectiveDefaultTier(input.defaultTier, input.configuredModels)
+        const mapping = input.configuredModels?.[choice]
+        if (mapping === undefined) return { ok: false, reason: `${labelOf(choice)} 尚未配置；请在 /config · 模型与连接 中设置` }
+        selection = { choice, ...mapping }
+      }
+      if (selection !== undefined) selection = { ...selection, reasoning: request.reasoning }
+      else return { ok: false, reason: '当前还没有模型；请先在 /model 选择模型档位' }
+    }
   }
   if (selection === undefined) {
     // 未指定档位 ⇒ 落在开局档位记录指向的档（缺省走统一兜底：spell → arcane → cantrip）。
@@ -82,6 +91,8 @@ export function resolveManagedModelSync(input: {
   readonly defaults?: AgentModelConfig
   readonly role?: string
   readonly model?: ModelSwitchRequest
+  /** 默认 true（新派生/无活模型重读档位映射）；在位仅调 reasoning 时可设为 false 保持运行中会话原锁定模型。 */
+  readonly newAgent?: boolean
   /** 默认 true；调用方仅需解析映射与思考能力时可设为 false 跳过密钥校验。 */
   readonly requireApiKey?: boolean
 }): AgentModelConfig {
@@ -91,7 +102,7 @@ export function resolveManagedModelSync(input: {
   const resolved = resolveModelChoice({
     providers: loaded.config.providers, configuredModels: loaded.config.models,
     defaultTier: loaded.config.defaultTier,
-    newAgent: true, defaults: input.defaults, role: role?.model, config: input.model,
+    newAgent: input.newAgent ?? true, defaults: input.defaults, role: role?.model, config: input.model,
     modelInfoOf: (provider, model) => info.model(provider, model),
   })
   if (!resolved.ok) throw new Error(resolved.reason)
@@ -108,6 +119,7 @@ export async function resolveManagedModel(input: {
   readonly defaults?: AgentModelConfig
   readonly role?: string
   readonly model?: ModelSwitchRequest
+  readonly newAgent?: boolean
 }): Promise<AgentModelConfig> {
   return resolveManagedModelSync(input)
 }

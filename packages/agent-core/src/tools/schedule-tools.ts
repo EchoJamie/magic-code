@@ -201,12 +201,14 @@ function parseReasoning(raw: unknown): ReasoningSetting {
     return { mode: 'off' }
   }
   if (obj.mode === 'level') {
+    if (obj.budgetTokens !== undefined) throw new Error('model.reasoning mode=level 时不接受 budgetTokens')
     if (typeof obj.level !== 'string' || !(VALID_REASONING_LEVELS as readonly string[]).includes(obj.level)) {
       throw new Error(`model.reasoning.level 须为 ${VALID_REASONING_LEVELS.join(' / ')}`)
     }
     return { mode: 'level', level: obj.level as (typeof VALID_REASONING_LEVELS)[number] }
   }
   if (obj.mode === 'budget') {
+    if (obj.level !== undefined) throw new Error('model.reasoning mode=budget 时不接受 level')
     if (typeof obj.budgetTokens !== 'number' || !Number.isSafeInteger(obj.budgetTokens) || obj.budgetTokens <= 0) {
       throw new Error('model.reasoning.budgetTokens 须为正整数')
     }

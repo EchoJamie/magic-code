@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { removeDataDir, tempDataDir } from './tmp.ts'
 
@@ -383,6 +384,65 @@ describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {
       store.schedules.promoteSessionRun('sess-keep', T0 + 31)
       expect(store.schedules.purgeUnpromotedSession('sess-keep')).toBe(false)
       expect(store.hasSession('sess-keep')).toBe(true)
+    } finally {
+      store.close()
+      removeDataDir(dir)
+    }
+  })
+
+  test('损坏或非法形态的 model_json / model_choice 降级为 undefined，不崩溃 list/get/listRuns', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
+    try {
+      store.schedules.create({
+        id: 's-corrupt',
+        title: '损坏模型 JSON 容错',
+        workspace: '/repo/alpha',
+        prompt: '检查',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        model: { choice: 'spell' },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('sess-corrupt', T0)
+      store.schedules.recordRunStart({
+        id: 'r-corrupt',
+        scheduleId: 's-corrupt',
+        sessionId: 'sess-corrupt',
+        scheduledFor: T0,
+        startedAt: T0,
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'm-spell',
+      })
+      const rawDb = new Database(store.paths.database)
+      try {
+        const badPayloads = [
+          '{',
+          '',
+          'null',
+          '[]',
+          '123',
+          '{}',
+          '{"choice":"bad"}',
+          '{"choice":"spell","extra":1}',
+          '{"reasoning":{"mode":"bogus"}}',
+          '{"choice":"spell","reasoning":{"mode":"level","level":"high","budgetTokens":100}}',
+          '{"choice":"spell","reasoning":{"mode":"budget","budgetTokens":-1}}',
+        ]
+        for (const bad of badPayloads) {
+          rawDb.query('UPDATE schedules SET model_json = ? WHERE id = ?').run(bad, 's-corrupt')
+          expect(store.schedules.get('s-corrupt')?.model).toBeUndefined()
+          expect(store.schedules.list().find(s => s.id === 's-corrupt')?.model).toBeUndefined()
+        }
+        rawDb.query('UPDATE schedule_runs SET model_choice = ? WHERE id = ?').run('invalid-tier', 'r-corrupt')
+        const run = store.schedules.getRun('r-corrupt')
+        expect(run?.modelChoice).toBeUndefined()
+        expect(run?.modelProvider).toBe('main')
+        expect(run?.modelName).toBe('m-spell')
+      } finally {
+        rawDb.close()
+      }
     } finally {
       store.close()
       removeDataDir(dir)

@@ -206,6 +206,8 @@ describe('defineScheduleTool', () => {
     expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: {} })).toThrow(/至少需指定/)
     expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: { choice: 'invalid' } })).toThrow(/cantrip \/ spell \/ arcane/)
     expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: { choice: 'spell', extra: 1 } })).toThrow(/不支持的参数键/)
+    expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: { choice: 'spell', reasoning: { mode: 'level', level: 'high', budgetTokens: 1000 } } })).toThrow(/不接受 budgetTokens/)
+    expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: { choice: 'spell', reasoning: { mode: 'budget', budgetTokens: 1000, level: 'high' } } })).toThrow(/不接受 level/)
 
     // list / inspect 展示配置模型与运行实际模型
     const listRes = await tool.run(tool.prepare({ action: 'list' }), CTX)

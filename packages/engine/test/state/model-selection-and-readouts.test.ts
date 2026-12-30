@@ -921,6 +921,98 @@ describe('运行时切换与读数契约', () => {
         options: { providers, stamper: makeTestStamper(), env: {} },
       })
       expect('failure' in missingCantrip && missingCantrip.failure).toContain('Cantrip')
+
+      // newAgent=true 且 defaults 缺省或其档位已被清除时，仅指定 reasoning 仍回退统一默认档位（spell）再应用思考参数
+      const reasoningOnlyProviders = {
+        main: {
+          ...providers.main,
+          modelOverrides: {
+            'deepseek-v4-pro': { reasoningSupport: { disable: true, levels: ['low', 'high'] as const } },
+            'deepseek-old': { reasoningSupport: { disable: true, levels: ['low', 'high'] as const } },
+          },
+        },
+      }
+      const clearedTierFallback = resolveModelChoice({
+        providers: reasoningOnlyProviders,
+        configuredModels: { spell: { provider: 'main', model: 'deepseek-v4-pro' } },
+        newAgent: true,
+        defaults: {
+          choice: 'arcane',
+          provider: 'main',
+          model: 'deepseek-old',
+          protocol: 'chat-completions',
+          endpoint: providers.main.baseURL,
+        },
+        config: { reasoning: { mode: 'level', level: 'high' } },
+      })
+      expect(clearedTierFallback).toMatchObject({
+        ok: true,
+        selection: {
+          choice: 'spell',
+          provider: 'main',
+          model: 'deepseek-v4-pro',
+          reasoning: { mode: 'level', level: 'high' },
+        },
+      })
+      // 角色仅配置 reasoning 且 defaults 缺省时同样回退默认档位
+      const roleReasoningOnly = resolveModelChoice({
+        providers: reasoningOnlyProviders,
+        configuredModels: { spell: { provider: 'main', model: 'deepseek-v4-pro' } },
+        newAgent: true,
+        role: { reasoning: { mode: 'off' } },
+      })
+      expect(roleReasoningOnly).toMatchObject({
+        ok: true,
+        selection: {
+          choice: 'spell',
+          provider: 'main',
+          model: 'deepseek-v4-pro',
+          reasoning: { mode: 'off' },
+        },
+      })
+      // 非 newAgent（既有会话无当前模型）仅调 reasoning 仍显式报错
+      expect(resolveModelChoice({
+        providers: reasoningOnlyProviders,
+        configuredModels: { spell: { provider: 'main', model: 'deepseek-v4-pro' } },
+        config: { reasoning: { mode: 'off' } },
+      })).toEqual({ ok: false, reason: '当前还没有模型；请先在 /model 选择模型档位' })
+
+      // resolveManagedModel(newAgent: false) 在 config.models.spell 变更或清空后，仅改 reasoning 仍保留运行中会话锁定的原模型
+      writeConfig(magic.base, {
+        providers: reasoningOnlyProviders,
+        models: { spell: { provider: 'main', model: 'deepseek-v4-pro' } },
+      })
+      const locked = {
+        choice: 'spell' as const,
+        provider: 'main',
+        model: 'deepseek-old',
+        protocol: 'chat-completions' as const,
+        endpoint: providers.main.baseURL,
+      }
+      expect(await resolveManagedModel({
+        magic,
+        environment: {},
+        defaults: locked,
+        newAgent: false,
+        model: { reasoning: { mode: 'off' } },
+      })).toMatchObject({
+        choice: 'spell',
+        provider: 'main',
+        model: 'deepseek-old',
+        reasoning: { mode: 'off' },
+      })
+      // 显式指定 choice 时仍按当前 config.models 重新解析新映射
+      expect(await resolveManagedModel({
+        magic,
+        environment: {},
+        defaults: locked,
+        newAgent: false,
+        model: { choice: 'spell' },
+      })).toMatchObject({
+        choice: 'spell',
+        provider: 'main',
+        model: 'deepseek-v4-pro',
+      })
     } finally {
       removeDir(root)
     }

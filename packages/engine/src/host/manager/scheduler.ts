@@ -18,6 +18,7 @@ import type {
   EventDataOf,
   ModelChoice,
   ModelSwitchRequest,
+  ReasoningSetting,
   ScheduleChangedAction,
   ScheduleCommand,
   ScheduleExecutorRequest,
@@ -256,18 +257,65 @@ export function buildScheduledPrompt(schedule: ScheduleRecord): string {
 }
 
 const VALID_MODEL_CHOICES: readonly ModelChoice[] = ['cantrip', 'spell', 'arcane']
+const VALID_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'auto', 'minimal'] as const
 
-function validateModelSwitchInput(model: ModelSwitchRequest): void {
-  for (const key of Object.keys(model)) {
+function validateReasoningInput(raw: unknown): ReasoningSetting {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('model.reasoning 须为对象')
+  }
+  const obj = raw as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'mode' && key !== 'level' && key !== 'budgetTokens') {
+      throw new Error(`model.reasoning 不接受字段 ${key}`)
+    }
+  }
+  if (obj.mode === 'default' || obj.mode === 'off') {
+    if (obj.level !== undefined || obj.budgetTokens !== undefined) {
+      throw new Error(`model.reasoning mode=${obj.mode} 时不接受 level/budgetTokens`)
+    }
+    return { mode: obj.mode }
+  }
+  if (obj.mode === 'level') {
+    if (obj.budgetTokens !== undefined) throw new Error('model.reasoning mode=level 时不接受 budgetTokens')
+    if (typeof obj.level !== 'string' || !(VALID_REASONING_LEVELS as readonly string[]).includes(obj.level)) {
+      throw new Error(`model.reasoning.level 须为 ${VALID_REASONING_LEVELS.join(' / ')}`)
+    }
+    return { mode: 'level', level: obj.level as (typeof VALID_REASONING_LEVELS)[number] }
+  }
+  if (obj.mode === 'budget') {
+    if (obj.level !== undefined) throw new Error('model.reasoning mode=budget 时不接受 level')
+    if (typeof obj.budgetTokens !== 'number' || !Number.isSafeInteger(obj.budgetTokens) || obj.budgetTokens <= 0) {
+      throw new Error('model.reasoning.budgetTokens 须为正整数')
+    }
+    return { mode: 'budget', budgetTokens: obj.budgetTokens }
+  }
+  throw new Error('model.reasoning.mode 须为 default / off / level / budget')
+}
+
+function validateModelSwitchInput(model: unknown): ModelSwitchRequest {
+  if (typeof model !== 'object' || model === null || Array.isArray(model)) {
+    throw new Error('model 须为对象')
+  }
+  const obj = model as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
     if (key !== 'choice' && key !== 'reasoning') {
       throw new Error(`模型选择不接受 ${key}；请选择 Cantrip、Spell 或 Arcane`)
     }
   }
-  if (model.choice === undefined && model.reasoning === undefined) {
+  let choice: ModelChoice | undefined
+  if (obj.choice !== undefined) {
+    if (typeof obj.choice !== 'string' || !(VALID_MODEL_CHOICES as readonly string[]).includes(obj.choice)) {
+      throw new Error('未知模型档位；只能选择 cantrip / spell / arcane')
+    }
+    choice = obj.choice as ModelChoice
+  }
+  const reasoning = obj.reasoning === undefined ? undefined : validateReasoningInput(obj.reasoning)
+  if (choice === undefined && reasoning === undefined) {
     throw new Error('请选择模型档位，或设置思考等级')
   }
-  if (model.choice !== undefined && !VALID_MODEL_CHOICES.includes(model.choice)) {
-    throw new Error('未知模型档位；只能选择 cantrip / spell / arcane')
+  return {
+    ...(choice === undefined ? {} : { choice }),
+    ...(reasoning === undefined ? {} : { reasoning }),
   }
 }
 
@@ -1102,11 +1150,11 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     }
     let normalizedModel: ModelSwitchRequest | null = null
     if (input.model !== undefined) {
-      validateModelSwitchInput(input.model)
+      const sanitized = validateModelSwitchInput(input.model)
       const loaded = loadConfigSafe()
       normalizedModel = {
-        choice: input.model.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
-        ...(input.model.reasoning === undefined ? {} : { reasoning: input.model.reasoning }),
+        choice: sanitized.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+        ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
       }
       const validated = resolveScheduleModel(normalizedModel)
       if (!validated.ok && !validated.emptyProviders) {
@@ -1163,11 +1211,11 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     }
     let normalizedModel: ModelSwitchRequest | undefined
     if (input.model !== undefined) {
-      validateModelSwitchInput(input.model)
+      const sanitized = validateModelSwitchInput(input.model)
       const loaded = loadConfigSafe()
       normalizedModel = {
-        choice: input.model.choice ?? existing.model?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
-        ...(input.model.reasoning === undefined ? {} : { reasoning: input.model.reasoning }),
+        choice: sanitized.choice ?? existing.model?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+        ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
       }
       const validated = resolveScheduleModel(normalizedModel)
       if (!validated.ok && !validated.emptyProviders) {
@@ -1379,15 +1427,16 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
           origin = 'default'
         }
       } else {
+        let sanitized: ModelSwitchRequest
         try {
-          validateModelSwitchInput(request.model)
+          sanitized = validateModelSwitchInput(request.model)
         } catch (error) {
           return { ok: false, reason: error instanceof Error ? error.message : String(error) }
         }
         const loaded = loadConfigSafe()
         effectiveModel = {
-          choice: request.model.choice ?? callerModel?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
-          ...(request.model.reasoning === undefined ? {} : { reasoning: request.model.reasoning }),
+          choice: sanitized.choice ?? callerModel?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+          ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
         }
         origin = 'explicit'
       }
@@ -1412,16 +1461,17 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }
       if (request.model !== undefined) {
+        let sanitized: ModelSwitchRequest
         try {
-          validateModelSwitchInput(request.model)
+          sanitized = validateModelSwitchInput(request.model)
         } catch (error) {
           return { ok: false, reason: error instanceof Error ? error.message : String(error) }
         }
         const callerModel = resolveCallerModel(executor)
         const loaded = loadConfigSafe()
         const effectiveModel: ModelSwitchRequest = {
-          choice: request.model.choice ?? existing?.model?.choice ?? callerModel?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
-          ...(request.model.reasoning === undefined ? {} : { reasoning: request.model.reasoning }),
+          choice: sanitized.choice ?? existing?.model?.choice ?? callerModel?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+          ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
         }
         const validated = resolveScheduleModel(effectiveModel, ctx.environmentFor?.(session)?.env)
         if (!validated.ok && !validated.emptyProviders) {

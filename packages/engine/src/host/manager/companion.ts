@@ -125,6 +125,7 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
         magic,
         environment: environment(),
         ...(currentModel === undefined ? {} : { defaults: currentModel }),
+        newAgent: currentModel === undefined,
         model: msg.model,
       })
       const live = ctx.liveOf(msg.session)

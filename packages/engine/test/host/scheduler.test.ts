@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent, QuestionAnswer, QuestionRequest, ScheduleTrigger } from '@magic/protocol'
+import type { KernelEvent, ModelSwitchRequest, QuestionAnswer, QuestionRequest, ScheduleTrigger } from '@magic/protocol'
 import { MAX_TIMER_CHUNK_MS } from '../../src/data/index.ts'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { createEngineHooks } from '../../src/host/manager/hooks.ts'
@@ -1511,5 +1511,35 @@ describe('Manager scheduler (Layer 1)', () => {
       modelProvider: 'main',
       modelName: 'm-arcane',
     })
+
+    // 5. 严格校验非法 model / reasoning 输入（即使 providers 为空也不落入损坏 model_json）
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ dataDir: dir, providers: {}, models: {} }))
+    for (const badModel of [
+      null,
+      'spell',
+      [],
+      {},
+      { choice: 'bogus' },
+      { choice: 'spell', extra: 1 },
+      { choice: 'spell', reasoning: null },
+      { choice: 'spell', reasoning: { mode: 'bogus' } },
+      { choice: 'spell', reasoning: { mode: 'default', level: 'high' } },
+      { choice: 'spell', reasoning: { mode: 'level', level: 'high', budgetTokens: 100 } },
+      { choice: 'spell', reasoning: { mode: 'budget', budgetTokens: -1 } },
+      { choice: 'spell', reasoning: { mode: 'budget', budgetTokens: 100, level: 'high' } },
+    ] as unknown as ModelSwitchRequest[]) {
+      expect(() => h.scheduler.create({
+        title: '非法模型',
+        workspace: ws,
+        prompt: 'p',
+        trigger,
+        model: badModel,
+      })).toThrow()
+      expect(() => h.scheduler.update({
+        id: directSched.id,
+        model: badModel,
+      })).toThrow()
+    }
+    expect(store.schedules.get(directSched.id)?.model).toBeUndefined()
   }))
 })

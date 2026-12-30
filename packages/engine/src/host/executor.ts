@@ -260,6 +260,8 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       await assembly.shutdown()
       assembly.close()
       await ownedNetwork?.close().catch(() => undefined)
+      diagnosticLog?.write('error', 'executor.failed')
+      await diagnosticLog?.close().catch(() => undefined)
       link.close()
       return { kind: 'failed', reason: result.reason }
     }
