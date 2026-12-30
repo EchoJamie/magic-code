@@ -389,6 +389,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
         refs: saved?.current.refs ?? (keepBlankDraft ? view.refs : []),
         caret: saved?.current.caret ?? (keepBlankDraft ? view.caret : 0),
         escapes: (view.escapes ?? []).filter((one) => one.session !== active),
+        ...(createdFromBlank ? {} : { pendingInputs: [], unresolvedUserMessages: [] }),
       })
       if (active !== null && active !== '' && !createdFromBlank) deps.readHistory(active)
     },

@@ -30,6 +30,8 @@ export type {
   TargetStatusView,
   ToastState,
   ToolRunState,
+  UnresolvedUserMessage,
+  UnresolvedUserPart,
   UserImage,
 } from './view/types.ts'
 
@@ -105,5 +107,5 @@ export {
   picked,
 } from './view/picker-helpers.ts'
 
-export { reduce } from './view/reduce-events.ts'
+export { backfillUnresolvedUserMessages, reduce } from './view/reduce-events.ts'
 export { applyResume, finishExecution, mergeLiveRows, rebuild } from './view/rebuild.ts'

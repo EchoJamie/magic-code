@@ -65,6 +65,7 @@ export function rebuild(
     ],
     round,
     rows: [],
+    unresolvedUserMessages: [],
     plan: projected.plan,
   }
 }

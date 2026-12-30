@@ -232,6 +232,7 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
       messages: undefined,
       queued: [],
       pendingInputs: [],
+      unresolvedUserMessages: [],
       inputPurpose: 'current',
       goal: null,
       question: null,

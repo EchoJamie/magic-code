@@ -545,6 +545,182 @@ describe('监听端上屏（他端提交的用户输入）', () => {
     )
 
     expect(userRows(view)).toHaveLength(0)
+    expect(view.unresolvedUserMessages).toEqual([])
+  })
+
+  test('切会话清空 pendingInputs 与未补全记录；有 refs 时不按 entry 兜底防跨会话串行', () => {
+    const s1 = {
+      ...createView(),
+      sessionId: 's1',
+      pendingInputs: [pending('r-s1', '旧会话密文', { state: 'consumed', entry: 7 })],
+      unresolvedUserMessages: [{ entry: 3, refs: ['r-old'] }],
+    }
+
+    // 切换失败带 note 不应误清
+    const failedSwitch = reduce(
+      s1,
+      event('session.state', { active: 's1', sessions: [], note: '切换失败' }, { session: 's1' }),
+    )
+    expect(failedSwitch.pendingInputs).toHaveLength(1)
+    expect(failedSwitch.unresolvedUserMessages).toHaveLength(1)
+
+    // 切到 s2：清空旧会话账本与未补全记录
+    const s2 = reduce(
+      s1,
+      event('session.state', { active: 's2', sessions: [{ id: 's2', at: 2, archived: false }] }, { session: 's2' }),
+    )
+    expect(s2.pendingInputs).toEqual([])
+    expect(s2.unresolvedUserMessages).toEqual([])
+
+    // 即使 pendingInputs 残留同 entry=7 的旧 ref，带 refs 的 message.user 仅按 ref 匹配、绝不串出旧文本
+    const crossBleedGuard = reduce(
+      {
+        ...createView(),
+        sessionId: 's2',
+        pendingInputs: [pending('r-s1', '旧会话密文', { state: 'consumed', entry: 7 })],
+      },
+      event('message.user', { entry: 7, refs: ['r-s2'] }, { session: 's2' }),
+    )
+    expect(userRows(crossBleedGuard)).toEqual([])
+    expect(crossBleedGuard.unresolvedUserMessages).toEqual([{ entry: 7, refs: ['r-s2'] }])
+
+    // /clear (turn: 'new') 与从空白打开 (turn: 'open') 同样清空
+    const cleared = reduce(s1, event('session.state', { active: '', sessions: [] }), { turn: 'new' })
+    expect(cleared.pendingInputs).toEqual([])
+    expect(cleared.unresolvedUserMessages).toEqual([])
+    const opened = reduce(
+      { ...createView(), pendingInputs: [pending('r-stale', '旧缓存')] },
+      event('session.state', { active: 's3', sessions: [{ id: 's3', at: 3, archived: false }] }),
+      { turn: 'open' },
+    )
+    expect(opened.pendingInputs).toEqual([])
+  })
+
+  test('队列合并混合本端与他端 refs：按 refs 原序拼装且不丢远端正文，忽略 notice', () => {
+    const view = reduce(
+      {
+        ...createView(),
+        queued: [
+          {
+            ref: 'r-local',
+            text: '本端完整正文',
+            images: [{ marker: 'Image#1', name: 'a.png', mime: 'image/png', blob: 'b1', source: '/a.png', label: 'a.png' }],
+          },
+        ],
+        pendingInputs: [
+          pending('r-local', '被截断的预览', { truncated: true, textBytes: 9999 }),
+          pending('r-remote-before', '他端第一句', {
+            input: {
+              text: '他端第一句',
+              refs: [{ kind: 'image', at: 0, marker: 'Image#2', name: 'b.png', mime: 'image/png', blob: 'b2', source: '/b.png', label: 'b.png' }],
+            },
+          }),
+          pending('r-notice', '后台跑完了', { input: { text: '后台跑完了', notice: true } }),
+          pending('r-remote-after', '他端第三句'),
+        ],
+      },
+      event('message.user', { entry: 12, refs: ['r-remote-before', 'r-local', 'r-notice', 'r-remote-after'] }),
+    )
+
+    expect(userRows(view)).toHaveLength(1)
+    expect(userRows(view)[0]).toMatchObject({
+      kind: 'user',
+      key: 'user.12',
+      entry: 12,
+      inputRef: 'r-local',
+      text: '他端第一句\n\n本端完整正文\n\n他端第三句',
+    })
+    expect(userRows(view)[0]!.images?.map((one) => one.blob)).toEqual(['b2', 'b1'])
+    expect(view.queued).toEqual([])
+  })
+
+  test('多条远端 refs 按 event.data.refs 原序组合，且截断条目追加明确截断提示', () => {
+    const view = reduce(
+      {
+        ...createView(),
+        pendingInputs: [
+          pending('r-first-in-ledger', '应当排第二'),
+          pending('r-second-in-ledger', '应当排第一的长文前缀', { truncated: true, textBytes: 12345 }),
+          pending('r-third-no-bytes', '无字节数截断', { truncated: true }),
+        ],
+      },
+      event('message.user', { entry: 15, refs: ['r-second-in-ledger', 'r-first-in-ledger', 'r-third-no-bytes'] }),
+    )
+
+    expect(userRows(view)).toHaveLength(1)
+    expect(userRows(view)[0]!.text).toBe(
+      '应当排第一的长文前缀…（已截断，共 12345 字节，重开会话查看全文）\n\n应当排第二\n\n无字节数截断…（已截断，重开会话查看全文）',
+    )
+  })
+
+  test('迟到 input.pending 补全：按 ref 与旧内核按 entry 补齐原位、去重、跳过 notice，并支持混合迟到原地补齐', () => {
+    // 1) message.user 先于 input.pending 到达，中间穿插 model.delta；迟到 input.pending 按 refs 顺序补回原位并带截断提示
+    const afterUser = reduce(createView(), event('message.user', { entry: 20, refs: ['r-2', 'r-1'] }))
+    expect(userRows(afterUser)).toEqual([])
+    const afterDelta = reduce(afterUser, event('model.delta', { channel: 'text', text: '收到' }))
+    const afterPending = reduce(
+      afterDelta,
+      event('input.pending', {
+        inputs: [
+          pending('r-1', '第二段', { state: 'consumed', entry: 20 }),
+          pending('r-2', '第一段预览', { state: 'consumed', entry: 20, truncated: true, textBytes: 9001 }),
+        ],
+      }),
+    )
+    expect(afterPending.rows.map((r) => r.kind)).toEqual(['user', 'assistant'])
+    expect(userRows(afterPending)[0]).toMatchObject({
+      entry: 20,
+      text: '第一段预览…（已截断，共 9001 字节，重开会话查看全文）\n\n第二段',
+    })
+    expect(afterPending.unresolvedUserMessages).toEqual([])
+    // 再次到达同份 input.pending 不重复铺行
+    const afterRepeat = reduce(afterPending, event('input.pending', { inputs: afterPending.pendingInputs }))
+    expect(userRows(afterRepeat)).toHaveLength(1)
+
+    // 2) 旧内核无 refs 迟到按 entry 补全；notice 迟到不铺行且清理未补全记录
+    const legacyWaiting = reduce(createView(), event('message.user', { entry: 21 }))
+    const legacyNotice = reduce(createView(), event('message.user', { entry: 22 }))
+    const legacyFilled = reduce(
+      legacyWaiting,
+      event('input.pending', { inputs: [pending('r-21', '旧内核正文', { state: 'consumed', entry: 21 })] }),
+    )
+    expect(userRows(legacyFilled)).toHaveLength(1)
+    expect(userRows(legacyFilled)[0]).toMatchObject({ entry: 21, text: '旧内核正文' })
+
+    const noticeFilled = reduce(
+      legacyNotice,
+      event('input.pending', {
+        inputs: [pending('r-22', '后台任务完成', { state: 'consumed', entry: 22, input: { text: '后台任务完成', notice: true } })],
+      }),
+    )
+    expect(userRows(noticeFilled)).toEqual([])
+    expect(noticeFilled.unresolvedUserMessages).toEqual([])
+
+    // 3) 混合本端 + 迟到远端：先上本端，再由迟到 input.pending 原地补齐远端正文（不重复建行）
+    const mixedPartial = reduce(
+      { ...createView(), queued: [{ ref: 'r-loc', text: '本端先说' }] },
+      event('message.user', { entry: 23, refs: ['r-loc', 'r-rem'] }),
+    )
+    expect(userRows(mixedPartial)).toHaveLength(1)
+    expect(userRows(mixedPartial)[0]).toMatchObject({ entry: 23, text: '本端先说', inputRef: 'r-loc' })
+    const mixedDone = reduce(
+      mixedPartial,
+      event('input.pending', { inputs: [pending('r-rem', '他端后到', { state: 'consumed', entry: 23 })] }),
+    )
+    expect(userRows(mixedDone)).toHaveLength(1)
+    expect(userRows(mixedDone)[0]).toMatchObject({ entry: 23, text: '本端先说\n\n他端后到', inputRef: 'r-loc' })
+    expect(mixedDone.unresolvedUserMessages).toEqual([])
+
+    // 4) rebuild 清空未补全记录，后续迟到 input.pending 不重复铺行
+    const beforeRebuild = reduce(createView(), event('message.user', { entry: 24, refs: ['r-24'] }))
+    const rebuilt = rebuild(beforeRebuild, [{ id: 24, kind: 'user', at: 1, content: { text: '历史里的完整全文' } } as Entry])
+    expect(rebuilt.unresolvedUserMessages).toEqual([])
+    const afterRebuiltPending = reduce(
+      rebuilt,
+      event('input.pending', { inputs: [pending('r-24', '历史里的完整全文', { state: 'consumed', entry: 24 })] }),
+    )
+    expect(userRows(afterRebuiltPending)).toEqual([])
+    expect(afterRebuiltPending.settled.filter((r) => r.kind === 'user')).toHaveLength(1)
   })
 })
 

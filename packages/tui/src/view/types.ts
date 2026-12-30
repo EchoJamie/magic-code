@@ -374,6 +374,20 @@ export type QueuedInputView = {
   readonly images?: readonly UserImage[]
 }
 
+export type UnresolvedUserPart = {
+  readonly text: string
+  readonly images?: readonly UserImage[]
+}
+
+/** 尚未在 `pendingInputs` 齐备正文的 `message.user` 记录，待后续 `input.pending` 补全上屏。 */
+export type UnresolvedUserMessage = {
+  readonly entry: RecordId
+  readonly refs?: readonly string[]
+  readonly anchorKey?: string
+  readonly resolvedParts?: Readonly<Record<string, UnresolvedUserPart>>
+  readonly partial?: true
+}
+
 export type SkillsCatalog = EventDataOf['skills.catalog']
 
 export type PathsCatalog = EventDataOf['paths.catalog']
@@ -388,6 +402,7 @@ export type ShellView = {
   readonly question?: QuestionPrompt | null
   readonly round: RoundTiming | null
   readonly pendingInputs: readonly PendingInputView[]
+  readonly unresolvedUserMessages: readonly UnresolvedUserMessage[]
   readonly queued: readonly QueuedInputView[]
   readonly inputPurpose: InputPurpose
   readonly goal?: import('@magic/protocol').GoalObject | null
@@ -480,6 +495,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     },
     dock: { kind: 'input' },
     pendingInputs: [],
+    unresolvedUserMessages: [],
     queued: [],
     inputPurpose: 'current',
     draft: '',

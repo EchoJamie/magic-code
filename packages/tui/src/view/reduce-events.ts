@@ -1,4 +1,4 @@
-import type { KernelEvent, ModelSelectionRef, RecordId } from '@magic/protocol'
+import type { KernelEvent, ModelSelectionRef, PendingInputView, RecordId } from '@magic/protocol'
 import { isTurnTimingEvent } from '@magic/protocol'
 import { foldRound } from '../boards/conversation/round.ts'
 import { modelLabel } from '../boards/capabilities/models.ts'
@@ -37,11 +37,14 @@ import {
   withPlan,
   workspaceLabelOf,
 } from './status-helpers.ts'
-import type { LogRow, PageTurn, ShellView } from './types.ts'
+import type { LogRow, PageTurn, ShellView, UnresolvedUserMessage, UnresolvedUserPart, UserImage } from './types.ts'
 import { HINT_IDLE, HINT_RETRYING_TAIL, HINT_WORKING } from './types.ts'
 
 /** 退避重试的上限档数（与状态行 `n/m` 展示口径一致）。 */
 const RETRY_MAX = 3
+
+/** 待迟到 `input.pending` 补全的 `message.user` 记录上限，避免长会话无界增长。 */
+const MAX_UNRESOLVED_USER_MESSAGES = 50
 
 function resetRetryingStatus(view: ShellView): ShellView {
   if (view.status.state !== 'retrying') return view
@@ -294,11 +297,14 @@ export function reduce(
     case 'input.pending': {
       const withdrawn = new Set(event.data.withdrawnRefs ?? [])
       const remainingQueued = withdrawn.size === 0 ? view.queued : view.queued.filter((one) => !withdrawn.has(one.ref))
-      const nextView = {
-        ...view,
-        pendingInputs: event.data.inputs,
-        queued: hydrateQueuedFromPending(remainingQueued, event.data.inputs),
-      }
+      const nextView = backfillUnresolvedUserMessages(
+        {
+          ...view,
+          pendingInputs: event.data.inputs,
+          queued: hydrateQueuedFromPending(remainingQueued, event.data.inputs),
+        },
+        event.data.inputs,
+      )
       const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
       if (notice === null) return nextView
       const persisted = notice.persist === true ? appendReceipt(nextView, notice.message) : nextView
@@ -595,59 +601,415 @@ function reduceSessionState(view: ShellView, data: SessionStateData, turn: PageT
         plan: { entry: null, plan: null },
         planCollapsed: false,
         goal: null,
+        pendingInputs: [],
+        unresolvedUserMessages: [],
       }
     : base
 
   return foldRunState(after)
 }
 
-/** `message.user` 到来时将排队条整组上屏。 */
-function promoteQueued(view: ShellView, entry: RecordId, refs?: readonly string[]): ShellView {
-  const wanted: ReadonlySet<string> = refs === undefined ? new Set<string>() : new Set(refs)
-  const taken = wanted.size === 0 ? view.queued.slice(0, 1) : view.queued.filter((one) => wanted.has(one.ref))
-  if (taken.length === 0) return promoteWatched(view, entry, wanted)
+function pendingInputText(row: PendingInputView): string {
+  if (row.truncated !== true) return row.input.text
+  return row.textBytes === undefined
+    ? `${row.input.text}…（已截断，重开会话查看全文）`
+    : `${row.input.text}…（已截断，共 ${row.textBytes} 字节，重开会话查看全文）`
+}
 
-  const rest = view.queued.filter((one) => !taken.includes(one))
-  const row: LogRow = {
-    kind: 'user',
-    key: `user.${entry}`,
-    text: taken.map((one) => one.text).join('\n\n'),
-    inputRef: taken[0]!.ref,
-    entry,
-    echoed: false,
-    ...(taken.some((one) => one.images !== undefined && one.images.length > 0)
-      ? { images: taken.flatMap((one) => one.images ?? []) }
-      : {}),
+function hasShownUserEntry(view: ShellView, entry: RecordId): boolean {
+  return [...view.rows, ...view.settled].some((one) => one.kind === 'user' && one.entry === entry)
+}
+
+function orderedUniqueRefs(refs?: readonly string[]): readonly string[] {
+  if (refs === undefined || refs.length === 0) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const ref of refs) {
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    out.push(ref)
   }
-  return { ...view, queued: rest, rows: [...view.rows, row] }
+  return out
+}
+
+function recordUnresolvedUserMessage(
+  list: readonly UnresolvedUserMessage[],
+  item: UnresolvedUserMessage,
+): readonly UnresolvedUserMessage[] {
+  const next = [...list.filter((one) => one.entry !== item.entry), item]
+  return next.length > MAX_UNRESOLVED_USER_MESSAGES ? next.slice(-MAX_UNRESOLVED_USER_MESSAGES) : next
 }
 
 /**
- * 监听端上屏——这一条是**别处**提交的：本端没有对应的排队行，事件也只带条目号与 refs。
- * 正文随 `input.pending` 的账本视图扇出到每个接回这一代的连接，按 ref（其次按 entry）取回；
- * 取不到就仍不编行（重建那条路会按条目补上）。同一条目已在屏上不再重复铺行。
- *
- * `notice` 那几支是内核自己的投递（后台跑完、/goal 恢复），不是用户说的话——重建侧把它
- * 们记成回执（`noticeOf`），这里也照旧不当用户行上屏。
+ * `message.user` 到来时按 `refs` 原序拼装上屏：
+ * - 有 `refs` 时逐项优先取本端 `queued`（完整本地正文），缺项从 `pendingInputs` 仅按 ref 取回（跳过 `notice`）；
+ * - 仍有未到齐的 ref 时记入 `unresolvedUserMessages`，待迟到 `input.pending` 原位补全或原地补齐；
+ * - 无 `refs` 时先取本端队首，否则落入 `promoteWatched` 按 `entry` 配对。
  */
-function promoteWatched(view: ShellView, entry: RecordId, wanted: ReadonlySet<string>): ShellView {
-  const shown = [...view.rows, ...view.settled].some((one) => one.kind === 'user' && one.entry === entry)
-  if (shown) return view
-  const rows = view.pendingInputs.filter(
-    (one) => one.input.notice !== true && (wanted.has(one.ref) || one.entry === entry),
-  )
-  if (rows.length === 0) return view
+function promoteQueued(view: ShellView, entry: RecordId, refs?: readonly string[]): ShellView {
+  const orderedRefs = orderedUniqueRefs(refs)
+  if (orderedRefs.length === 0) {
+    if (hasShownUserEntry(view, entry)) return view
+    const [first, ...rest] = view.queued
+    if (first === undefined) return promoteWatched(view, entry, orderedRefs)
+    const row: LogRow = {
+      kind: 'user',
+      key: `user.${entry}`,
+      text: first.text,
+      inputRef: first.ref,
+      entry,
+      echoed: false,
+      ...(first.images !== undefined && first.images.length > 0 ? { images: first.images } : {}),
+    }
+    return { ...view, queued: rest, rows: [...view.rows, row] }
+  }
 
-  const images = userImages(draftRefsFromWire(rows.flatMap((one) => one.input.refs ?? [])))
+  const wanted = new Set(orderedRefs)
+  const restQueued = view.queued.filter((one) => !wanted.has(one.ref))
+  if (hasShownUserEntry(view, entry)) {
+    return restQueued.length === view.queued.length ? view : { ...view, queued: restQueued }
+  }
+
+  const queuedByRef = new Map(view.queued.map((one) => [one.ref, one]))
+  const hasLocal = orderedRefs.some((ref) => queuedByRef.has(ref))
+  if (!hasLocal) return promoteWatched(view, entry, orderedRefs)
+
+  const pendingByRef = new Map(view.pendingInputs.map((one) => [one.ref, one]))
+  const parts: UnresolvedUserPart[] = []
+  const resolvedParts: Record<string, UnresolvedUserPart> = {}
+  const trackedRefs: string[] = []
+  let firstLocalRef: string | undefined
+  let missingCount = 0
+
+  for (const ref of orderedRefs) {
+    const local = queuedByRef.get(ref)
+    if (local !== undefined) {
+      if (firstLocalRef === undefined) firstLocalRef = local.ref
+      const part: UnresolvedUserPart = {
+        text: local.text,
+        ...(local.images !== undefined && local.images.length > 0 ? { images: local.images } : {}),
+      }
+      parts.push(part)
+      resolvedParts[ref] = part
+      trackedRefs.push(ref)
+      continue
+    }
+    const remote = pendingByRef.get(ref)
+    if (remote === undefined) {
+      missingCount += 1
+      trackedRefs.push(ref)
+      continue
+    }
+    if (remote.input.notice === true) continue
+    const images = userImages(draftRefsFromWire(remote.input.refs ?? []))
+    const part: UnresolvedUserPart = {
+      text: pendingInputText(remote),
+      ...(images.length === 0 ? {} : { images }),
+    }
+    parts.push(part)
+    resolvedParts[ref] = part
+    trackedRefs.push(ref)
+  }
+
+  const images = parts.flatMap((one) => one.images ?? [])
   const row: LogRow = {
     kind: 'user',
     key: `user.${entry}`,
-    text: rows.map((one) => one.input.text).join('\n\n'),
+    text: parts.map((one) => one.text).join('\n\n'),
+    ...(firstLocalRef === undefined ? {} : { inputRef: firstLocalRef }),
     entry,
     echoed: false,
     ...(images.length === 0 ? {} : { images }),
   }
-  return appendRow(view, row)
+
+  const unresolvedUserMessages =
+    missingCount === 0
+      ? view.unresolvedUserMessages
+      : recordUnresolvedUserMessage(view.unresolvedUserMessages, {
+          entry,
+          refs: trackedRefs,
+          resolvedParts,
+          partial: true,
+        })
+
+  return {
+    ...view,
+    queued: restQueued,
+    rows: [...view.rows, row],
+    unresolvedUserMessages,
+  }
+}
+
+/**
+ * 监听端上屏——纯他端提交（本端 `queued` 无命中）：
+ * - 有 `refs` 时**仅**按 `refs` 原序在 `pendingInputs` 查找（不按 `entry` 兜底，避免跨会话同号串行）；
+ * - 无 `refs` 时才按 `entry` 兜底；
+ * - 命中为 `notice` 时静默跳过；`pendingInputs` 尚未带回匹配项时登记 `unresolvedUserMessages`，
+ *   等后续 `input.pending` 补全上屏。
+ */
+function promoteWatched(view: ShellView, entry: RecordId, orderedRefs: readonly string[]): ShellView {
+  if (hasShownUserEntry(view, entry)) return view
+  const anchorKey = view.rows[view.rows.length - 1]?.key
+
+  if (orderedRefs.length === 0) {
+    const matched = view.pendingInputs.filter((one) => one.entry === entry)
+    if (matched.length === 0) {
+      return {
+        ...view,
+        unresolvedUserMessages: recordUnresolvedUserMessage(view.unresolvedUserMessages, {
+          entry,
+          ...(anchorKey === undefined ? {} : { anchorKey }),
+        }),
+      }
+    }
+    const visible = matched.filter((one) => one.input.notice !== true)
+    if (visible.length === 0) return view
+    const images = userImages(draftRefsFromWire(visible.flatMap((one) => one.input.refs ?? [])))
+    const row: LogRow = {
+      kind: 'user',
+      key: `user.${entry}`,
+      text: visible.map((one) => pendingInputText(one)).join('\n\n'),
+      entry,
+      echoed: false,
+      ...(images.length === 0 ? {} : { images }),
+    }
+    return appendRow(view, row)
+  }
+
+  const pendingByRef = new Map(view.pendingInputs.map((one) => [one.ref, one]))
+  const parts: UnresolvedUserPart[] = []
+  const resolvedParts: Record<string, UnresolvedUserPart> = {}
+  const trackedRefs: string[] = []
+  let missingCount = 0
+
+  for (const ref of orderedRefs) {
+    const remote = pendingByRef.get(ref)
+    if (remote === undefined) {
+      missingCount += 1
+      trackedRefs.push(ref)
+      continue
+    }
+    if (remote.input.notice === true) continue
+    const images = userImages(draftRefsFromWire(remote.input.refs ?? []))
+    const part: UnresolvedUserPart = {
+      text: pendingInputText(remote),
+      ...(images.length === 0 ? {} : { images }),
+    }
+    parts.push(part)
+    resolvedParts[ref] = part
+    trackedRefs.push(ref)
+  }
+
+  if (parts.length === 0) {
+    if (missingCount === 0) return view
+    return {
+      ...view,
+      unresolvedUserMessages: recordUnresolvedUserMessage(view.unresolvedUserMessages, {
+        entry,
+        refs: trackedRefs,
+        ...(anchorKey === undefined ? {} : { anchorKey }),
+      }),
+    }
+  }
+
+  const images = parts.flatMap((one) => one.images ?? [])
+  const row: LogRow = {
+    kind: 'user',
+    key: `user.${entry}`,
+    text: parts.map((one) => one.text).join('\n\n'),
+    entry,
+    echoed: false,
+    ...(images.length === 0 ? {} : { images }),
+  }
+  const next = appendRow(view, row)
+  if (missingCount === 0) return next
+  return {
+    ...next,
+    unresolvedUserMessages: recordUnresolvedUserMessage(next.unresolvedUserMessages, {
+      entry,
+      refs: trackedRefs,
+      resolvedParts,
+      partial: true,
+    }),
+  }
+}
+
+/** 迟到 `input.pending` 到达时，按已登记的 `unresolvedUserMessages` 补全或补齐用户行（去重且忽略 `notice`）。 */
+export function backfillUnresolvedUserMessages(
+  view: ShellView,
+  inputs: readonly PendingInputView[],
+): ShellView {
+  if (view.unresolvedUserMessages.length === 0) return view
+
+  const pendingByRef = new Map(inputs.map((one) => [one.ref, one]))
+  let rows = view.rows
+  let settled = view.settled
+  const remaining: UnresolvedUserMessage[] = []
+  const anchorRemap = new Map<string | undefined, string>()
+  let changed = false
+
+  const isShown = (entry: RecordId): boolean =>
+    rows.some((one) => one.kind === 'user' && one.entry === entry) ||
+    settled.some((one) => one.kind === 'user' && one.entry === entry)
+
+  const insertRow = (anchorKey: string | undefined, row: LogRow): void => {
+    const effectiveAnchor = anchorRemap.has(anchorKey) ? anchorRemap.get(anchorKey) : anchorKey
+    let insertAt: number
+    if (effectiveAnchor === undefined) {
+      insertAt = 0
+    } else {
+      const idx = rows.findIndex((one) => one.key === effectiveAnchor)
+      insertAt = idx === -1 ? rows.length : idx + 1
+    }
+    rows = [...rows.slice(0, insertAt), row, ...rows.slice(insertAt)]
+    anchorRemap.set(anchorKey, row.key)
+  }
+
+  const patchExistingUserRow = (entry: RecordId, text: string, images: readonly UserImage[]): boolean => {
+    let patched = false
+    const update = (one: LogRow): LogRow => {
+      if (one.kind !== 'user' || one.entry !== entry) return one
+      patched = true
+      const { images: _prev, ...rest } = one
+      return {
+        ...rest,
+        text,
+        ...(images.length === 0 ? {} : { images }),
+      }
+    }
+    const nextRows = rows.map(update)
+    if (patched) {
+      rows = nextRows
+      return true
+    }
+    const nextSettled = settled.map(update)
+    if (patched) {
+      settled = nextSettled
+      return true
+    }
+    return false
+  }
+
+  const keepUnresolved = (item: UnresolvedUserMessage): void => {
+    if (item.partial === true || !anchorRemap.has(item.anchorKey)) {
+      remaining.push(item)
+      return
+    }
+    const nextAnchor = anchorRemap.get(item.anchorKey)
+    remaining.push(nextAnchor === undefined ? item : { ...item, anchorKey: nextAnchor })
+  }
+
+  for (const unresolved of view.unresolvedUserMessages) {
+    const orderedRefs = unresolved.refs ?? []
+    if (unresolved.partial !== true && isShown(unresolved.entry)) {
+      changed = true
+      continue
+    }
+
+    if (orderedRefs.length === 0) {
+      const matched = inputs.filter((one) => one.entry === unresolved.entry)
+      if (matched.length === 0) {
+        keepUnresolved(unresolved)
+        continue
+      }
+      changed = true
+      const visible = matched.filter((one) => one.input.notice !== true)
+      if (visible.length === 0) continue
+      const images = userImages(draftRefsFromWire(visible.flatMap((one) => one.input.refs ?? [])))
+      insertRow(unresolved.anchorKey, {
+        kind: 'user',
+        key: `user.${unresolved.entry}`,
+        text: visible.map((one) => pendingInputText(one)).join('\n\n'),
+        entry: unresolved.entry,
+        echoed: false,
+        ...(images.length === 0 ? {} : { images }),
+      })
+      continue
+    }
+
+    const nextResolvedParts: Record<string, UnresolvedUserPart> = { ...(unresolved.resolvedParts ?? {}) }
+    const nextTrackedRefs: string[] = []
+    const parts: UnresolvedUserPart[] = []
+    let missingCount = 0
+    let newlyResolved = false
+
+    for (const ref of orderedRefs) {
+      const cached = nextResolvedParts[ref]
+      if (cached !== undefined) {
+        parts.push(cached)
+        nextTrackedRefs.push(ref)
+        continue
+      }
+      const remote = pendingByRef.get(ref)
+      if (remote === undefined) {
+        missingCount += 1
+        nextTrackedRefs.push(ref)
+        continue
+      }
+      newlyResolved = true
+      if (remote.input.notice === true) continue
+      const images = userImages(draftRefsFromWire(remote.input.refs ?? []))
+      const part: UnresolvedUserPart = {
+        text: pendingInputText(remote),
+        ...(images.length === 0 ? {} : { images }),
+      }
+      nextResolvedParts[ref] = part
+      parts.push(part)
+      nextTrackedRefs.push(ref)
+    }
+
+    if (!newlyResolved) {
+      keepUnresolved(unresolved)
+      continue
+    }
+
+    changed = true
+    const text = parts.map((one) => one.text).join('\n\n')
+    const images = parts.flatMap((one) => one.images ?? [])
+
+    if (parts.length > 0) {
+      if (unresolved.partial === true) {
+        if (!patchExistingUserRow(unresolved.entry, text, images) && !isShown(unresolved.entry)) {
+          insertRow(unresolved.anchorKey, {
+            kind: 'user',
+            key: `user.${unresolved.entry}`,
+            text,
+            entry: unresolved.entry,
+            echoed: false,
+            ...(images.length === 0 ? {} : { images }),
+          })
+        }
+      } else {
+        insertRow(unresolved.anchorKey, {
+          kind: 'user',
+          key: `user.${unresolved.entry}`,
+          text,
+          entry: unresolved.entry,
+          echoed: false,
+          ...(images.length === 0 ? {} : { images }),
+        })
+      }
+    }
+
+    if (missingCount > 0) {
+      const effectiveAnchor = anchorRemap.has(unresolved.anchorKey) ? anchorRemap.get(unresolved.anchorKey) : unresolved.anchorKey
+      remaining.push({
+        entry: unresolved.entry,
+        refs: nextTrackedRefs,
+        ...(effectiveAnchor === undefined ? {} : { anchorKey: effectiveAnchor }),
+        resolvedParts: nextResolvedParts,
+        ...(parts.length > 0 ? { partial: true as const } : {}),
+      })
+    }
+  }
+
+  if (!changed) return view
+  return {
+    ...view,
+    rows,
+    settled,
+    unresolvedUserMessages: remaining,
+  }
 }
 
 function assertNever(event: never): ShellView {

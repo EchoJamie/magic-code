@@ -702,6 +702,55 @@ test('监听端上屏他端提交的输入：input.pending 先到、message.user
  expect(s.shell.getView().queued).toEqual([])
 })
 
+test('监听端迟到 input.pending 补全（含超长截断提示）、混合合并与切会话清空 pendingInputs', () => {
+ const s = createStage()
+ s.feed([event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 1 }] }, { session: 's1' })])
+
+ // 1) message.user 先到、input.pending 后到（且正文经 pendingViews 截断）⇒ 补全用户行并附截断提示，重发不重复铺行
+ const longText = '他'.repeat(4000)
+ const longRemote = { ref: 'r-late-long', input: { text: longText }, purpose: 'current' as const, at: 2, revision: 1, state: 'consumed' as const, entry: 12 }
+ const clippedViews = pendingViews([longRemote])
+ expect(clippedViews[0]!.truncated).toBe(true)
+
+ s.feed([
+  event('message.user', { entry: 12, refs: ['r-late-long'] }, { session: 's1' }),
+ ])
+ expect(s.shell.getView().rows.filter(r => r.kind === 'user')).toHaveLength(0)
+
+ s.feed([
+  event('input.pending', { inputs: clippedViews }, { session: 's1' }),
+  event('input.pending', { inputs: clippedViews }, { session: 's1' }),
+ ])
+ const lateUsers = s.shell.getView().rows.filter(r => r.kind === 'user')
+ expect(lateUsers).toHaveLength(1)
+ expect(lateUsers[0]!.text).toContain(`…（已截断，共 ${clippedViews[0]!.textBytes} 字节，重开会话查看全文）`)
+
+ // 2) 切到 s2 时立即清空 s1 的 pendingInputs，且同号 entry=12 不串出 s1 文本
+ s.feed([
+  event('session.state', { active: 's2', sessions: [{ archived: false, id: 's1', at: 1 }, { archived: false, id: 's2', at: 2 }] }, { session: 's2' }),
+ ])
+ expect(s.shell.getView().pendingInputs).toEqual([])
+ s.feed([
+  event('message.user', { entry: 12, refs: ['r-s2'] }, { session: 's2' }),
+ ])
+ expect(s.shell.getView().rows.filter(r => r.kind === 'user')).toHaveLength(0)
+
+ // 3) 混合本端与他端合并输入：本端提交入 queued，他端输入在 pendingInputs，按 refs 原序拼装成一行
+ s.type('本地第一句')
+ s.press(enter)
+ const localSubmit = s.commands().find(c => c.type === 'input.submit' && c.local !== true)
+ if (localSubmit?.type !== 'input.submit' || localSubmit.ref === undefined) throw Error('没有本地提交')
+ const remoteSecond = { ref: 'r-s2-remote', input: { text: '他端第二句' }, purpose: 'current' as const, at: 3, revision: 0, state: 'pending' as const }
+ s.feed([
+  event('input.pending', { inputs: pendingViews([remoteSecond]) }, { session: 's2' }),
+  event('message.user', { entry: 13, refs: [localSubmit.ref, 'r-s2-remote'] }, { session: 's2' }),
+ ])
+ const mixedUsers = s.shell.getView().rows.filter(r => r.kind === 'user')
+ expect(mixedUsers).toHaveLength(1)
+ expect(mixedUsers[0]).toMatchObject({ entry: 13, inputRef: localSubmit.ref, text: '本地第一句\n\n他端第二句' })
+ expect(s.shell.getView().queued).toEqual([])
+})
+
 test('协作列表取消只退真实层，不重复压栈，原稿光标保持',()=>{
  const s=collaborationStage();s.text('整体完整草稿');s.shell.key({kind:'left'});const original=s.shell.getView()
  s.key('tab');let dock=s.shell.getView().dock
