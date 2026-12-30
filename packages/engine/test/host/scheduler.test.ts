@@ -1347,4 +1347,36 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(updated.nextRunAt).toBeNull()
     expect(store.schedules.listRuns({ scheduleId: s.id })).toHaveLength(0)
   }))
+
+  test('定时任务运行收到瞬时档 model.error（退避耗尽）后，失败战报保留分档、供应商/型号与错误摘要', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    const s = h.scheduler.create({ title: '瞬时报错记录', workspace: ws, prompt: 'check', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    const launched = h.launched.at(-1)!
+    const runSession = launched.run.sessionId
+    const runExec = [...h.executors].find(e => e.run.session === runSession)!
+
+    h.ctx.onEvent(runExec, { id: 1, at: h.now(), turn: 1, session: runSession, kind: 'turn.start', data: {} } as unknown as KernelEvent)
+    h.ctx.onEvent(runExec, {
+      id: 2,
+      at: h.now(),
+      turn: 1,
+      session: runSession,
+      kind: 'model.error',
+      data: {
+        tier: 'transient',
+        provider: 'cantrip',
+        model: 'qwen-plus',
+        message: 'HTTP 404（404 Not Found）：上游返回了 HTML 错误页',
+      },
+    } as unknown as KernelEvent)
+    h.ctx.onEvent(runExec, { id: 3, at: h.now(), turn: 1, session: runSession, kind: 'turn.end', data: { reason: 'error' } } as unknown as KernelEvent)
+    await h.scheduler.flush()
+
+    const [run] = store.schedules.listRuns({ scheduleId: s.id })
+    expect(run?.outcome).toBe('failed')
+    expect(run?.error).toBe('模型错误（瞬时 · cantrip/qwen-plus）：HTTP 404（404 Not Found）：上游返回了 HTML 错误页')
+  }))
 })

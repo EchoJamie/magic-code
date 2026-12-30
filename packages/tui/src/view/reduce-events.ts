@@ -352,10 +352,9 @@ export function reduce(
       return appendReceipt(view, backgroundDoneText(event.data))
 
     case 'model.error': {
-      const target =
-        event.data.provider && event.data.model
-          ? `${event.data.provider}/${event.data.model}`
-          : (event.data.model ?? event.data.provider)
+      const provider = event.data.provider?.trim() || undefined
+      const model = event.data.model?.trim() || undefined
+      const target = provider && model ? `${provider}/${model}` : (model ?? provider)
       const head =
         target === undefined
           ? `模型错误（${tierLabel(event.data.tier)}）`

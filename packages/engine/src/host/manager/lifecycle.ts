@@ -28,9 +28,9 @@ const COLLABORATION_STOP_VERSIONS_LIMIT = 500
 
 function formatModelErrorReason(data: EventDataOf['model.error']): string {
   const tier = data.tier === 'transient' ? '瞬时' : data.tier === 'context-limit' ? '超限' : '终态'
-  const target = data.provider && data.model
-    ? `${data.provider}/${data.model}`
-    : (data.model ?? data.provider)
+  const provider = data.provider?.trim() || undefined
+  const model = data.model?.trim() || undefined
+  const target = provider && model ? `${provider}/${model}` : (model ?? provider)
   const head = target === undefined ? `模型错误（${tier}）` : `模型错误（${tier} · ${target}）`
   return `${head}：${data.message}`
 }

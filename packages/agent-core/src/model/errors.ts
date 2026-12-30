@@ -196,33 +196,180 @@ function decodeHtmlEntities(text: string): string {
   })
 }
 
-function sanitizeHtmlFragment(fragment: string, maxLength: number): string | undefined {
-  // 先剥标签/脚本样式/注释，再解码实体，再剥解码后可能浮现的标签形态，确保永不残留原始 HTML 标签。
-  const withoutTags = fragment
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<[^>]*>/g, ' ')
-  const decoded = decodeHtmlEntities(withoutTags)
-    .replace(/<\/?[a-z!][^>]*>/gi, ' ')
-    .replace(/<\/?[a-z!][^>]*$/gi, ' ')
-  const normalized = decoded.replace(/\s+/g, ' ').trim()
-  if (normalized.length === 0) return undefined
-  if (normalized.length <= maxLength) return normalized
-  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`
+const INLINE_HTML_TAGS = new Set([
+  'a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'font',
+  'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup',
+  'time', 'u', 'var',
+])
+
+function isTagNameBoundary(ch: string | undefined): boolean {
+  return (
+    ch === undefined ||
+    ch === '>' ||
+    ch === '/' ||
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '\f'
+  )
 }
 
-function extractHtmlTitle(html: string): string | undefined {
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  if (titleMatch !== null) {
-    const title = sanitizeHtmlFragment(titleMatch[1] ?? '', HTML_TITLE_LIMIT)
-    if (title !== undefined) return title
+function isTagStartChar(ch: string | undefined): boolean {
+  if (ch === undefined) return false
+  const code = ch.charCodeAt(0)
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    ch === '/' ||
+    ch === '!' ||
+    ch === '?'
+  )
+}
+
+function readTagName(lower: string, start: number): string {
+  let idx = start
+  if (lower[idx] === '/') idx += 1
+  const begin = idx
+  while (idx < lower.length) {
+    const code = lower.charCodeAt(idx)
+    const isAlnum = (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39)
+    if (!isAlnum) break
+    idx += 1
   }
-  const h1Match = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html)
-  if (h1Match !== null) {
-    const heading = sanitizeHtmlFragment(h1Match[1] ?? '', HTML_TITLE_LIMIT)
-    if (heading !== undefined) return heading
+  return lower.slice(begin, idx)
+}
+
+/** 线性时间（O(N)）剥离 HTML 注释、script/style 块与标签（含未闭合残片），避免正则回溯。 */
+function stripHtmlMarkup(text: string): string {
+  const lower = text.toLowerCase()
+  const out: string[] = []
+  let i = 0
+
+  while (i < text.length) {
+    const lt = text.indexOf('<', i)
+    if (lt < 0) {
+      out.push(text.slice(i))
+      break
+    }
+    if (lt > i) out.push(text.slice(i, lt))
+
+    if (text.startsWith('<!--', lt)) {
+      const end = text.indexOf('-->', lt + 4)
+      if (end < 0) break
+      out.push(' ')
+      i = end + 3
+      continue
+    }
+
+    if (!isTagStartChar(text[lt + 1])) {
+      out.push('<')
+      i = lt + 1
+      continue
+    }
+
+    const tagName = readTagName(lower, lt + 1)
+    const isClosing = text[lt + 1] === '/'
+    if (!isClosing && (tagName === 'script' || tagName === 'style') && isTagNameBoundary(lower[lt + 1 + tagName.length])) {
+      const openEnd = text.indexOf('>', lt + 1 + tagName.length)
+      if (openEnd < 0) break
+      const closeNeedle = `</${tagName}`
+      let search = openEnd + 1
+      let closedAt = -1
+      while (search < lower.length) {
+        const found = lower.indexOf(closeNeedle, search)
+        if (found < 0) break
+        const afterName = found + closeNeedle.length
+        if (isTagNameBoundary(lower[afterName])) {
+          const closeEnd = lower.indexOf('>', afterName)
+          if (closeEnd >= 0) closedAt = closeEnd + 1
+          break
+        }
+        search = afterName
+      }
+      if (closedAt < 0) break
+      out.push(' ')
+      i = closedAt
+      continue
+    }
+
+    const gt = text.indexOf('>', lt + 1)
+    if (gt < 0) break
+    if (!INLINE_HTML_TAGS.has(tagName)) out.push(' ')
+    i = gt + 1
   }
+
+  return out.join('')
+}
+
+function redactExplicitSecret(text: string, secret?: string | undefined): string {
+  if (secret === undefined || secret.length === 0) return text
+  return text.split(secret).join('***')
+}
+
+function sanitizeHtmlFragment(fragment: string, maxLength: number, secret?: string | undefined): string | undefined {
+  // 先替换明文显式 secret（防含 `<...>` 的密钥被标签剥离破坏），再线性剥标签与解码实体，
+  // 最后在截断前做完整脱敏（显式 secret + 通用令牌），避免通用正则过早改写尾部而漏掉实体编码的显式密钥。
+  const withoutTags = stripHtmlMarkup(redactExplicitSecret(fragment, secret))
+  const decoded = stripHtmlMarkup(decodeHtmlEntities(withoutTags))
+  const normalized = decoded.replace(/\s+/g, ' ').trim()
+  if (normalized.length === 0) return undefined
+  const redacted = redactSecrets(normalized, secret).trim()
+  if (redacted.length === 0) return undefined
+  if (redacted.length <= maxLength) return redacted
+  return `${redacted.slice(0, maxLength - 1).trimEnd()}…`
+}
+
+/** 线性时间（O(N)）提取首个含非空明文的 `<tag>...</tag>` 内容。 */
+function extractTagText(html: string, tag: 'title' | 'h1', secret?: string | undefined): string | undefined {
+  const lower = html.toLowerCase()
+  const openNeedle = `<${tag}`
+  const closeNeedle = `</${tag}`
+  let pos = 0
+
+  while (pos < lower.length) {
+    const start = lower.indexOf(openNeedle, pos)
+    if (start < 0) return undefined
+    const afterName = start + openNeedle.length
+    if (!isTagNameBoundary(lower[afterName])) {
+      pos = afterName
+      continue
+    }
+    const openEnd = lower.indexOf('>', afterName)
+    if (openEnd < 0) return undefined
+    if (lower[openEnd - 1] === '/') {
+      pos = openEnd + 1
+      continue
+    }
+
+    let closeSearch = openEnd + 1
+    let closeStart = -1
+    let closeEnd = -1
+    while (closeSearch < lower.length) {
+      const found = lower.indexOf(closeNeedle, closeSearch)
+      if (found < 0) return undefined
+      const afterCloseName = found + closeNeedle.length
+      if (isTagNameBoundary(lower[afterCloseName])) {
+        const end = lower.indexOf('>', afterCloseName)
+        if (end < 0) return undefined
+        closeStart = found
+        closeEnd = end
+        break
+      }
+      closeSearch = afterCloseName
+    }
+    if (closeStart < 0) return undefined
+
+    const cleaned = sanitizeHtmlFragment(html.slice(openEnd + 1, closeStart), HTML_TITLE_LIMIT, secret)
+    if (cleaned !== undefined) return cleaned
+    pos = closeEnd + 1
+  }
+
   return undefined
+}
+
+function extractHtmlTitle(html: string, secret?: string | undefined): string | undefined {
+  return extractTagText(html, 'title', secret) ?? extractTagText(html, 'h1', secret)
 }
 
 function htmlErrorReason(statusCode: number | undefined): string {
@@ -238,8 +385,8 @@ function htmlErrorReason(statusCode: number | undefined): string {
   return '上游返回了 HTML 错误页而非 API 响应，请检查网关/代理状态或端点配置'
 }
 
-function summarizeHtmlError(html: string, statusCode: number | undefined): string {
-  const title = extractHtmlTitle(html)
+function summarizeHtmlError(html: string, statusCode: number | undefined, secret?: string | undefined): string {
+  const title = extractHtmlTitle(html, secret)
   const reason = htmlErrorReason(statusCode)
   if (statusCode !== undefined) {
     const head = title === undefined ? `HTTP ${statusCode}` : `HTTP ${statusCode}（${title}）`
@@ -253,30 +400,29 @@ function summarizeHtmlError(html: string, statusCode: number | undefined): strin
 
 function htmlSourceOf(
   error: unknown,
-  redactedText: string,
-  secret?: string | undefined,
+  rawText: string,
 ): { readonly html: string; readonly statusCode: number | undefined } | undefined {
   if (APICallError.isInstance(error)) {
     if (error.data !== undefined && error.data !== null) return undefined
     const contentType = headerValue(error.responseHeaders, 'content-type')
     if (isJsonContentType(contentType)) return undefined
     if (isJsonObjectText(error.responseBody)) return undefined
-    const redactedBody = error.responseBody === undefined ? '' : redactSecrets(error.responseBody, secret)
-    const redactedMessage = redactSecrets(error.message, secret)
-    if (isHtmlContentType(contentType) || looksLikeHtmlDocument(redactedBody) || containsHtmlDocument(redactedBody)) {
-      return { html: redactedBody.length > 0 ? redactedBody : redactedMessage, statusCode: error.statusCode }
+    const body = error.responseBody ?? ''
+    const message = error.message
+    if (isHtmlContentType(contentType) || looksLikeHtmlDocument(body) || containsHtmlDocument(body)) {
+      return { html: body.trim().length > 0 ? body : message, statusCode: error.statusCode }
     }
-    if (looksLikeHtmlDocument(redactedMessage) || containsHtmlDocument(redactedMessage)) {
-      return { html: redactedMessage, statusCode: error.statusCode }
+    if (looksLikeHtmlDocument(message) || containsHtmlDocument(message)) {
+      return { html: message, statusCode: error.statusCode }
     }
-    if (containsHtmlDocument(redactedText)) {
-      return { html: redactedText, statusCode: error.statusCode }
+    if (containsHtmlDocument(rawText)) {
+      return { html: rawText, statusCode: error.statusCode }
     }
     return undefined
   }
 
-  if (containsHtmlDocument(redactedText)) {
-    return { html: redactedText, statusCode: undefined }
+  if (containsHtmlDocument(rawText)) {
+    return { html: rawText, statusCode: undefined }
   }
   return undefined
 }
@@ -418,17 +564,17 @@ export function redactSecrets(text: string, secret?: string | undefined): string
 
 /** 归一后的错误消息——已脱敏、已摘要 HTML 错误页、已限长，可直接进事件 / 记录 / 屏幕。 */
 export function describeModelError(error: unknown, secret?: string | undefined): string {
-  // **先脱敏再摘要/截断**：先切片或先提取会让恰好跨边界的凭据残片漏过匹配
-  // （完整串匹配不到、通用令牌特征也够不上剩余长度），前缀就原样进了记录 / 事件。
-  const redacted = redactSecrets(errorTextOf(error, Number.MAX_SAFE_INTEGER), secret).trim()
-  const htmlSource = htmlSourceOf(error, redacted, secret)
+  // **先脱敏再截断**：HTML 路径由 `sanitizeHtmlFragment` 在剥标签/解码后、截断前执行完整脱敏，
+  // 非 HTML 路径先全量脱敏再按上限截断，避免跨边界凭据残片漏过匹配。
+  const fullText = errorTextOf(error, Number.MAX_SAFE_INTEGER)
+  const htmlSource = htmlSourceOf(error, fullText)
   if (htmlSource !== undefined) {
-    const summary = redactSecrets(summarizeHtmlError(htmlSource.html, htmlSource.statusCode), secret)
+    const summary = redactSecrets(summarizeHtmlError(htmlSource.html, htmlSource.statusCode, secret), secret)
       .trim()
       .slice(0, MESSAGE_TEXT_LIMIT)
     return summary.length > 0 ? summary : '模型调用失败（未提供错误详情）'
   }
-  const raw = redacted.slice(0, MESSAGE_TEXT_LIMIT)
+  const raw = redactSecrets(fullText, secret).trim().slice(0, MESSAGE_TEXT_LIMIT)
   const message = raw.length > 0 ? raw : '模型调用失败（未提供错误详情）'
   return message
 }

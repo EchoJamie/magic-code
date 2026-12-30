@@ -580,6 +580,11 @@ describe('错误分档（措辞进记录区）', () => {
     ).toMatchObject({
       text: '模型错误（瞬时 · cantrip/qwen3-coder-plus）：HTTP 404（404 Not Found）：上游返回了 HTML 错误页',
     })
+    expect(
+      rowAt(reduce(createView(), event('model.error', { tier: 'transient', provider: '', model: '   ', message: 'x' })), 0),
+    ).toMatchObject({
+      text: '模型错误（瞬时）：x',
+    })
   })
 
   test('内核自身异常（`error`）——同样进记录区当回执，不占状态行', () => {

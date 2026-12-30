@@ -824,6 +824,19 @@ describe('错误分档', () => {
     expect(unclosedTagTitle).toContain('404 Not Found')
     expect(unclosedTagTitle).not.toMatch(/<div|broken/i)
 
+    // 仅空白的 HTML responseBody 回退到 message 里的 HTML 摘要
+    const blankBodyFallback = describeModelError(
+      apiError({
+        statusCode: 404,
+        message: '<html><head><title>Proxy 404</title></head></html>',
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: '   \n\t  ',
+      }),
+    )
+    expect(blankBodyFallback).toContain('HTTP 404')
+    expect(blankBodyFallback).toContain('Proxy 404')
+    expect(blankBodyFallback).not.toContain('<')
+
     // 非 APICallError 内嵌原始 HTML 同样做摘要
     const plainHtmlError = describeModelError(
       new Error('upstream failed: <!DOCTYPE html><html><head><title>503 Service Unavailable</title></head><body>busy</body></html>'),
@@ -844,7 +857,7 @@ describe('错误分档', () => {
     expect(jsonWithAngles).toContain('Expected <string> for field <think>')
   })
 
-  test('HTML 错误页先脱敏再摘要截断：跨 title 截断边界的密钥与通用令牌绝不泄漏', () => {
+  test('HTML 错误页先脱敏再摘要截断：实体编码、内联标签拆分与含尖括号密钥跨 title 边界均不泄漏', () => {
     const secret = 'my-secret-token-crossing-boundary-9876543210'
     const padding = 'E'.repeat(110)
     const htmlWithBoundarySecret = apiError({
@@ -858,6 +871,87 @@ describe('错误分档', () => {
     expect(message).not.toContain('sk-generic-1234567890abcdef')
     expect(message).toContain('***')
     expect(message).not.toMatch(/<!doctype|<html|<title/i)
+
+    // 实体编码的 Bearer 与内联标签拆分的 Bearer / sk- 跨 120 字截断边界
+    const nbspBearer = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: `<title>${'A'.repeat(109)} Bearer&nbsp;abcdefgh12345678</title>`,
+      }),
+    )
+    expect(nbspBearer).not.toContain('Bearer')
+    expect(nbspBearer).not.toContain('abcdefgh')
+    expect(nbspBearer).toContain('***')
+
+    const tagSplitBearer = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: `<title>${'A'.repeat(109)} Bearer <b>abcdefgh12345678</b></title>`,
+      }),
+    )
+    expect(tagSplitBearer).not.toContain('Bearer')
+    expect(tagSplitBearer).not.toContain('abcdefgh')
+    expect(tagSplitBearer).toContain('***')
+
+    const tagSplitSk = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: `<title>${'A'.repeat(109)} sk-<span>1234567890abcdef</span></title>`,
+      }),
+    )
+    expect(tagSplitSk).not.toContain('sk-')
+    expect(tagSplitSk).not.toContain('1234567890')
+    expect(tagSplitSk).toContain('***')
+
+    // 实体编码（且含通用令牌子串 key-...）与内联标签拆分的显式 secret 跨 120 字边界
+    const ampSecret = 'my&secret-key-99999999'
+    for (const body of [
+      `<title>${'A'.repeat(110)}my&amp;secret-key-99999999</title>`,
+      `<title>${'A'.repeat(110)}my<b>&amp;secret-key-99999999</b></title>`,
+    ]) {
+      const out = describeModelError(
+        apiError({ statusCode: 404, responseHeaders: { 'content-type': 'text/html' }, responseBody: body }),
+        ampSecret,
+      )
+      expect(out).not.toContain('my&secret')
+      expect(out).not.toContain('99999999')
+      expect(out).toContain('***')
+    }
+
+    // 含尖括号的显式 secret 在标签剥离前先脱敏
+    const angleSecret = 'abc<def>ghi-secret-1234'
+    const angleOut = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: `<title>${'A'.repeat(110)}${angleSecret}</title>`,
+      }),
+      angleSecret,
+    )
+    expect(angleOut).not.toContain('abc')
+    expect(angleOut).not.toContain('ghi-secret')
+    expect(angleOut).toContain('***')
+  })
+
+  test('大体积畸形重复未闭合 HTML 标签走线性扫描，无二次回溯卡顿', () => {
+    const payloads = [
+      '<title>'.repeat(10_000),
+      `<title>${'<a'.repeat(20_000)}</title>`,
+      `<title>${'<script>'.repeat(5_000)}</title>`,
+      `<title>${'<!--'.repeat(5_000)}</title>`,
+    ]
+    const started = performance.now()
+    for (const responseBody of payloads) {
+      const out = describeModelError(
+        apiError({ statusCode: 404, responseHeaders: { 'content-type': 'text/html' }, responseBody }),
+      )
+      expect(out).toContain('HTTP 404')
+      expect(out).not.toContain('<')
+    }
+    expect(performance.now() - started).toBeLessThan(200)
   })
 
   test('错误文本去重——message 已内嵌响应体时不重复拼（真端点实测的废话问题）', () => {
