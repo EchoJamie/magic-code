@@ -878,6 +878,19 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
 
       // 重复引导与重开保持幂等（含手动重置 schema_version='14' 复跑 migrateV14toV15）。
       prepareRecordsDir(dir)
+      const resetDb = new Database(databasePathOf(dir))
+      try {
+        resetDb.query("UPDATE records_meta SET value = '14' WHERE key = 'schema_version'").run()
+      } finally { resetDb.close() }
+      prepareRecordsDir(dir)
+      expect(existsSync(backupRoot)).toBe(false)
+      const verifyAfterRepeat = new Database(databasePathOf(dir), { readonly: true })
+      try {
+        expect(
+          verifyAfterRepeat.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value,
+        ).toBe('15')
+      } finally { verifyAfterRepeat.close() }
+
       const reopened = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
         expect(reopened.sessionKind('s-orphan-pure')).toBe('worker')
