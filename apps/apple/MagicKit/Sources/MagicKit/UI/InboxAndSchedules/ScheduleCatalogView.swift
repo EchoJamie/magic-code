@@ -83,6 +83,19 @@ extension CompanionSchedule {
     }
 }
 
+public extension CompanionReport {
+    var modelLabel: String? {
+        let tier = modelChoice?.rawValue.capitalized
+        let name = modelName?.isEmpty == false ? modelName : nil
+        switch (tier, name) {
+        case let (t?, n?): return "\(t) · \(n)"
+        case let (t?, nil): return t
+        case let (nil, n?): return n
+        case (nil, nil): return nil
+        }
+    }
+}
+
 public extension ScheduleRunOutcome {
     func title(_ lang: MagicLanguage) -> String {
         switch self {

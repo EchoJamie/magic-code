@@ -1521,7 +1521,8 @@ export function installCommands(ctx: ManagerContext): void {
       || ctx.gateway?.isRemoteTargeted(conn.id) === true
       || connections.selectionRevision(conn) !== capturedSelectionRevision
       || (conn.target !== undefined && conn.target !== warm)
-    if (warm !== undefined && isUnusedPrewarm(warm) && !warmEnvStale) {
+    const carriedModel = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
+    if (warm !== undefined && isUnusedPrewarm(warm) && !warmEnvStale && carriedModel === undefined) {
       // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
       if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
       if (ctx.stopped) return
@@ -1540,8 +1541,11 @@ export function installCommands(ctx: ManagerContext): void {
     }
     if (ctx.stopped) return
     const detached = isDetached()
-    if (!detached && warm !== undefined && isUnusedPrewarm(warm) && warmEnvStale) {
-      stopPrewarmed(warm, '调用方已递交执行环境，空环境预热件让位')
+    if (!detached && warm !== undefined && isUnusedPrewarm(warm) && (warmEnvStale || carriedModel !== undefined)) {
+      stopPrewarmed(
+        warm,
+        warmEnvStale ? '调用方已递交执行环境，空环境预热件让位' : '首条输入携带显式模型选择，默认预热件让位',
+      )
       connections.unbind(conn)
     }
     const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined

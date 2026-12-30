@@ -334,6 +334,7 @@ export async function collaborationRuntime(
         ),
       },
     },
+    defaultTier: 'cantrip',
     models: {
       default: { provider: 'local', model: 'entry-model' },
       cantrip: { provider: 'local', model: 'entry-model' },

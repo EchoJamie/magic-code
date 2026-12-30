@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { removeDataDir, tempDataDir } from './tmp.ts'
 
@@ -71,6 +72,68 @@ describe('ScheduleStore · CRUD、到期查询与视图共享', () => {
       expect(store.schedules.remove('s-2')).toBe(true)
       expect(store.schedules.remove('s-2')).toBe(false)
       expect(store.schedules.get('s-2')).toBeUndefined()
+    } finally {
+      store.close()
+      removeDataDir(dir)
+    }
+  })
+
+  test('schedule.model 创建/保留/更新与 schedule_runs 模型审计字段持久化', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
+    try {
+      const noModel = store.schedules.create({
+        id: 's-default',
+        title: '默认档位任务',
+        workspace: '/repo/alpha',
+        prompt: '巡检',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      expect(noModel.model).toBeUndefined()
+
+      const pinned = store.schedules.create({
+        id: 's-pinned',
+        title: '指定模型任务',
+        workspace: '/repo/alpha',
+        prompt: '深度分析',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      expect(pinned.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+      // update 省略 model 时保留原配置
+      const titleOnly = store.schedules.update({ id: 's-pinned', title: '深度分析 v2', now: T0 + 1 })
+      expect(titleOnly?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+      // update 显式传新 model 时覆盖
+      const modelChanged = store.schedules.update({ id: 's-pinned', model: { choice: 'spell' }, now: T0 + 2 })
+      expect(modelChanged?.model).toEqual({ choice: 'spell' })
+
+      store.createSession('sess-audit', T0 + 3)
+      const started = store.schedules.recordRunStart({
+        id: 'run-audit',
+        scheduleId: 's-pinned',
+        sessionId: 'sess-audit',
+        scheduledFor: T0 + 3,
+        startedAt: T0 + 3,
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'deepseek-v4-pro',
+      })
+      expect(started).toMatchObject({
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'deepseek-v4-pro',
+      })
+      expect(store.schedules.getRun('run-audit')).toMatchObject({
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'deepseek-v4-pro',
+      })
     } finally {
       store.close()
       removeDataDir(dir)
@@ -374,6 +437,65 @@ describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {
       expect(promoted.promoted).toBe(true)
       expect(promoted.run?.finalEntryId).toBe(77)
       expect(store.schedules.getRun('r-final')?.finalEntryId).toBe(77)
+    } finally {
+      store.close()
+      removeDataDir(dir)
+    }
+  })
+
+  test('损坏或非法形态的 model_json / model_choice 降级为 undefined，不崩溃 list/get/listRuns', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
+    try {
+      store.schedules.create({
+        id: 's-corrupt',
+        title: '损坏模型 JSON 容错',
+        workspace: '/repo/alpha',
+        prompt: '检查',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        model: { choice: 'spell' },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('sess-corrupt', T0)
+      store.schedules.recordRunStart({
+        id: 'r-corrupt',
+        scheduleId: 's-corrupt',
+        sessionId: 'sess-corrupt',
+        scheduledFor: T0,
+        startedAt: T0,
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'm-spell',
+      })
+      const rawDb = new Database(store.paths.database)
+      try {
+        const badPayloads = [
+          '{',
+          '',
+          'null',
+          '[]',
+          '123',
+          '{}',
+          '{"choice":"bad"}',
+          '{"choice":"spell","extra":1}',
+          '{"reasoning":{"mode":"bogus"}}',
+          '{"choice":"spell","reasoning":{"mode":"level","level":"high","budgetTokens":100}}',
+          '{"choice":"spell","reasoning":{"mode":"budget","budgetTokens":-1}}',
+        ]
+        for (const bad of badPayloads) {
+          rawDb.query('UPDATE schedules SET model_json = ? WHERE id = ?').run(bad, 's-corrupt')
+          expect(store.schedules.get('s-corrupt')?.model).toBeUndefined()
+          expect(store.schedules.list().find(s => s.id === 's-corrupt')?.model).toBeUndefined()
+        }
+        rawDb.query('UPDATE schedule_runs SET model_choice = ? WHERE id = ?').run('invalid-tier', 'r-corrupt')
+        const run = store.schedules.getRun('r-corrupt')
+        expect(run?.modelChoice).toBeUndefined()
+        expect(run?.modelProvider).toBe('main')
+        expect(run?.modelName).toBe('m-spell')
+      } finally {
+        rawDb.close()
+      }
     } finally {
       store.close()
       removeDataDir(dir)

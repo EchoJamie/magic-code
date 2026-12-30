@@ -9,6 +9,9 @@
 
 import type { Database } from 'bun:sqlite'
 import type {
+  ModelChoice,
+  ModelSwitchRequest,
+  ReasoningSetting,
   ScheduleInboxStatus,
   ScheduleRecord,
   ScheduleRunFinalOutcome,
@@ -42,6 +45,7 @@ export type CreateScheduleInput = {
   readonly workspace: string
   readonly prompt: string
   readonly trigger: ScheduleTrigger
+  readonly model?: ModelSwitchRequest | null
   readonly status?: ScheduleStatus
   readonly nextRunAt: number | null
   readonly now: number
@@ -53,6 +57,7 @@ export type UpdateScheduleInput = {
   readonly workspace?: string
   readonly prompt?: string
   readonly trigger?: ScheduleTrigger
+  readonly model?: ModelSwitchRequest | null
   readonly status?: ScheduleStatus
   readonly nextRunAt?: number | null
   readonly consecutiveFailures?: number
@@ -66,6 +71,9 @@ export type RecordRunStartInput = {
   readonly scheduledFor: number
   readonly startedAt: number
   readonly inboxStatus?: ScheduleInboxStatus
+  readonly modelChoice?: ModelChoice | null
+  readonly modelProvider?: string | null
+  readonly modelName?: string | null
 }
 
 export type RecordTerminalRunInput = {
@@ -81,6 +89,9 @@ export type RecordTerminalRunInput = {
   readonly nextStatus?: ScheduleStatus
   readonly nextRunAt?: number | null
   readonly inboxStatus?: ScheduleInboxStatus
+  readonly modelChoice?: ModelChoice | null
+  readonly modelProvider?: string | null
+  readonly modelName?: string | null
   /** 连续失败自动熔断阈值，默认 `DEFAULT_SCHEDULE_FAULT_THRESHOLD`（3）。 */
   readonly faultThreshold?: number
 }
@@ -163,6 +174,7 @@ type ScheduleRow = {
   readonly workspace: string
   readonly prompt: string
   readonly trigger_json: string
+  readonly model_json: string | null
   readonly status: string
   readonly consecutive_failures: number
   readonly next_run_at: number | null
@@ -186,15 +198,81 @@ type ScheduleRunRow = {
   readonly inbox_status: string
   readonly promoted_at: number | null
   readonly final_entry_id: number | null
+  readonly model_choice: string | null
+  readonly model_provider: string | null
+  readonly model_name: string | null
+}
+
+const VALID_MODEL_CHOICES: readonly ModelChoice[] = ['cantrip', 'spell', 'arcane']
+const VALID_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'auto', 'minimal'] as const
+
+function parseStoredReasoning(raw: unknown): ReasoningSetting | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const obj = raw as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'mode' && key !== 'level' && key !== 'budgetTokens') return undefined
+  }
+  if (obj.mode === 'default' || obj.mode === 'off') {
+    if (obj.level !== undefined || obj.budgetTokens !== undefined) return undefined
+    return { mode: obj.mode }
+  }
+  if (obj.mode === 'level') {
+    if (obj.budgetTokens !== undefined) return undefined
+    if (typeof obj.level !== 'string' || !(VALID_REASONING_LEVELS as readonly string[]).includes(obj.level)) return undefined
+    return { mode: 'level', level: obj.level as (typeof VALID_REASONING_LEVELS)[number] }
+  }
+  if (obj.mode === 'budget') {
+    if (obj.level !== undefined) return undefined
+    if (typeof obj.budgetTokens !== 'number' || !Number.isSafeInteger(obj.budgetTokens) || obj.budgetTokens <= 0) return undefined
+    return { mode: 'budget', budgetTokens: obj.budgetTokens }
+  }
+  return undefined
+}
+
+function parseStoredModel(raw: string | null): ModelSwitchRequest | undefined {
+  if (raw === null) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const obj = parsed as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'choice' && key !== 'reasoning') return undefined
+  }
+  let choice: ModelChoice | undefined
+  if (obj.choice !== undefined) {
+    if (typeof obj.choice !== 'string' || !(VALID_MODEL_CHOICES as readonly string[]).includes(obj.choice)) return undefined
+    choice = obj.choice as ModelChoice
+  }
+  let reasoning: ReasoningSetting | undefined
+  if (obj.reasoning !== undefined) {
+    reasoning = parseStoredReasoning(obj.reasoning)
+    if (reasoning === undefined) return undefined
+  }
+  if (choice === undefined && reasoning === undefined) return undefined
+  return {
+    ...(choice === undefined ? {} : { choice }),
+    ...(reasoning === undefined ? {} : { reasoning }),
+  }
+}
+
+function parseStoredChoice(raw: string | null): ModelChoice | undefined {
+  if (raw === null || !(VALID_MODEL_CHOICES as readonly string[]).includes(raw)) return undefined
+  return raw as ModelChoice
 }
 
 function scheduleOfRow(row: ScheduleRow): ScheduleRecord {
+  const model = parseStoredModel(row.model_json)
   return {
     id: row.id,
     title: row.title,
     workspace: row.workspace,
     prompt: row.prompt,
     trigger: JSON.parse(row.trigger_json) as ScheduleTrigger,
+    ...(model === undefined ? {} : { model }),
     status: row.status as ScheduleStatus,
     consecutiveFailures: row.consecutive_failures,
     nextRunAt: row.next_run_at,
@@ -207,6 +285,7 @@ function scheduleOfRow(row: ScheduleRow): ScheduleRecord {
 }
 
 function runOfRow(row: ScheduleRunRow): ScheduleRunRecord {
+  const modelChoice = parseStoredChoice(row.model_choice)
   return {
     id: row.id,
     scheduleId: row.schedule_id,
@@ -220,14 +299,17 @@ function runOfRow(row: ScheduleRunRow): ScheduleRunRecord {
     inboxStatus: row.inbox_status as ScheduleInboxStatus,
     promotedAt: row.promoted_at,
     ...(row.final_entry_id === null ? {} : { finalEntryId: row.final_entry_id }),
+    ...(modelChoice === undefined ? {} : { modelChoice }),
+    ...(row.model_provider === null ? {} : { modelProvider: row.model_provider }),
+    ...(row.model_name === null ? {} : { modelName: row.model_name }),
   }
 }
 
 const SCHEDULE_COLUMNS =
-  'id, title, workspace, prompt, trigger_json, status, consecutive_failures, next_run_at, last_run_at, last_run_outcome, last_run_summary, created_at, updated_at'
+  'id, title, workspace, prompt, trigger_json, model_json, status, consecutive_failures, next_run_at, last_run_at, last_run_outcome, last_run_summary, created_at, updated_at'
 
 const RUN_COLUMNS =
-  'id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at, final_entry_id'
+  'id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at, final_entry_id, model_choice, model_provider, model_name'
 
 function computePostRunScheduleState(
   scheduleRow: ScheduleRow,
@@ -268,14 +350,15 @@ export function createScheduleStore(db: Database): ScheduleStore {
     $workspace: string
     $prompt: string
     $triggerJson: string
+    $modelJson: string | null
     $status: string
     $nextRunAt: number | null
     $createdAt: number
     $updatedAt: number
   }>(
     `INSERT INTO ${SCHEDULES_TABLE}
-       (id, title, workspace, prompt, trigger_json, status, consecutive_failures, next_run_at, created_at, updated_at)
-     VALUES ($id, $title, $workspace, $prompt, $triggerJson, $status, 0, $nextRunAt, $createdAt, $updatedAt)`,
+       (id, title, workspace, prompt, trigger_json, model_json, status, consecutive_failures, next_run_at, created_at, updated_at)
+     VALUES ($id, $title, $workspace, $prompt, $triggerJson, $modelJson, $status, 0, $nextRunAt, $createdAt, $updatedAt)`,
   )
   const updateScheduleStmt = db.query<never, {
     $id: string
@@ -283,6 +366,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
     $workspace: string
     $prompt: string
     $triggerJson: string
+    $modelJson: string | null
     $status: string
     $consecutiveFailures: number
     $nextRunAt: number | null
@@ -293,6 +377,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
             workspace = $workspace,
             prompt = $prompt,
             trigger_json = $triggerJson,
+            model_json = $modelJson,
             status = $status,
             consecutive_failures = $consecutiveFailures,
             next_run_at = $nextRunAt,
@@ -402,10 +487,13 @@ export function createScheduleStore(db: Database): ScheduleStore {
     $error: string | null
     $inboxStatus: string
     $finalEntryId: number | null
+    $modelChoice: string | null
+    $modelProvider: string | null
+    $modelName: string | null
   }>(
     `INSERT INTO ${SCHEDULE_RUNS_TABLE}
-       (id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at, final_entry_id)
-     VALUES ($id, $scheduleId, $sessionId, $scheduledFor, $startedAt, $endedAt, $outcome, $summary, $error, $inboxStatus, NULL, $finalEntryId)`,
+       (id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at, final_entry_id, model_choice, model_provider, model_name)
+     VALUES ($id, $scheduleId, $sessionId, $scheduledFor, $startedAt, $endedAt, $outcome, $summary, $error, $inboxStatus, NULL, $finalEntryId, $modelChoice, $modelProvider, $modelName)`,
   )
   const finishRunStmt = db.query<never, [string, number, string | null, string | null, number | null, string]>(
     `UPDATE ${SCHEDULE_RUNS_TABLE}
@@ -447,6 +535,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
         $workspace: input.workspace,
         $prompt: input.prompt,
         $triggerJson: JSON.stringify(input.trigger),
+        $modelJson: input.model == null ? null : JSON.stringify(input.model),
         $status: status,
         $nextRunAt: input.nextRunAt,
         $createdAt: input.now,
@@ -490,6 +579,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
           $workspace: input.workspace ?? existing.workspace,
           $prompt: input.prompt ?? existing.prompt,
           $triggerJson: input.trigger === undefined ? existing.trigger_json : JSON.stringify(input.trigger),
+          $modelJson: input.model === undefined ? existing.model_json : input.model === null ? null : JSON.stringify(input.model),
           $status: input.status ?? existing.status,
           $consecutiveFailures: input.consecutiveFailures ?? existing.consecutive_failures,
           $nextRunAt: input.nextRunAt === undefined ? existing.next_run_at : input.nextRunAt,
@@ -568,6 +658,9 @@ export function createScheduleStore(db: Database): ScheduleStore {
           $error: null,
           $inboxStatus: inboxStatus,
           $finalEntryId: null,
+          $modelChoice: input.modelChoice ?? null,
+          $modelProvider: input.modelProvider ?? null,
+          $modelName: input.modelName ?? null,
         })
         if (inboxStatus !== 'promoted') {
           setSessionKindStmt.run('schedule', input.sessionId)
@@ -591,6 +684,9 @@ export function createScheduleStore(db: Database): ScheduleStore {
           $error: input.error ?? null,
           $inboxStatus: inboxStatus,
           $finalEntryId: input.finalEntryId ?? null,
+          $modelChoice: input.modelChoice ?? null,
+          $modelProvider: input.modelProvider ?? null,
+          $modelName: input.modelName ?? null,
         })
         if (inboxStatus !== 'promoted') {
           setSessionKindStmt.run('schedule', input.sessionId)

@@ -429,7 +429,11 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE sessions DROP COLUMN kind;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedules DROP COLUMN model_json;
           ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
+          ALTER TABLE schedule_runs DROP COLUMN model_choice;
+          ALTER TABLE schedule_runs DROP COLUMN model_provider;
+          ALTER TABLE schedule_runs DROP COLUMN model_name;
           UPDATE records_meta SET value = '8' WHERE key = 'schema_version';
         `)
       } finally { v8.close() }
@@ -478,7 +482,11 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE sessions DROP COLUMN kind;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedules DROP COLUMN model_json;
           ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
+          ALTER TABLE schedule_runs DROP COLUMN model_choice;
+          ALTER TABLE schedule_runs DROP COLUMN model_provider;
+          ALTER TABLE schedule_runs DROP COLUMN model_name;
           UPDATE records_meta SET value = '9' WHERE key = 'schema_version';
         `)
       } finally { v9.close() }
@@ -568,7 +576,11 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           ALTER TABLE sessions DROP COLUMN model_choice;
           ALTER TABLE sessions DROP COLUMN kind;
           ALTER TABLE inputs DROP COLUMN failed_at;
+          ALTER TABLE schedules DROP COLUMN model_json;
           ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
+          ALTER TABLE schedule_runs DROP COLUMN model_choice;
+          ALTER TABLE schedule_runs DROP COLUMN model_provider;
+          ALTER TABLE schedule_runs DROP COLUMN model_name;
           UPDATE records_meta SET value = '10' WHERE key = 'schema_version';
         `)
       } finally { v10.close() }
@@ -620,10 +632,16 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       const previous = new Database(databasePathOf(dir))
       try {
         if (version === '11') previous.exec('DROP TABLE schedule_runs; DROP TABLE schedules;')
-        if (version === '11' || version === '12') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
+        else {
+          previous.exec('ALTER TABLE schedules DROP COLUMN model_json')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN final_entry_id')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN model_choice')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN model_provider')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN model_name')
+        }
+        if (version !== '13' && version !== '14') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
         if (version !== '14') previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
         previous.exec('ALTER TABLE sessions DROP COLUMN kind')
-        if (version !== '11') previous.exec('ALTER TABLE schedule_runs DROP COLUMN final_entry_id')
         previous.query("UPDATE records_meta SET value = ? WHERE key = 'schema_version'").run(version)
       } finally { previous.close() }
 
@@ -667,7 +685,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
     } finally { removeDataDir(dir) }
   })
 
-  test('v14 库原地迁移至 v15：新增 sessions.kind 并精准回填活跃 worker、未晋升定时任务与历史孤儿 worker，不误伤普通用户会话', async () => {
+  test('v14 库单次原地迁移至 v15：同步补齐 sessions.kind 回填、schedule_runs.final_entry_id、schedules.model_json 与运行模型审计列并保持幂等', async () => {
     const dir = tempDataDir()
     const backupRoot = join(dir, '..', `${dir.split('/').at(-1)!}-backup`)
     try {
@@ -678,7 +696,11 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       try {
         v14.exec(`
           ALTER TABLE sessions DROP COLUMN kind;
+          ALTER TABLE schedules DROP COLUMN model_json;
           ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
+          ALTER TABLE schedule_runs DROP COLUMN model_choice;
+          ALTER TABLE schedule_runs DROP COLUMN model_provider;
+          ALTER TABLE schedule_runs DROP COLUMN model_name;
           UPDATE records_meta SET value = '14' WHERE key = 'schema_version';
 
           -- 1. 活跃协作主会话（coordinator）与已登记 worker
@@ -697,10 +719,10 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           INSERT INTO sessions (id, at, title, workspace) VALUES ('s-sched-unread', ${T0 + 20}, '晨检', '${JSON.stringify(ROOTS)}');
           INSERT INTO sessions (id, at, title, workspace) VALUES ('s-sched-archived', ${T0 + 21}, '晨检', '${JSON.stringify(ROOTS)}');
           INSERT INTO sessions (id, at, title, workspace) VALUES ('s-sched-promoted', ${T0 + 22}, '晨检', '${JSON.stringify(ROOTS)}');
-          INSERT INTO schedule_runs (id, schedule_id, session_id, scheduled_for, started_at, outcome, inbox_status, promoted_at)
-          VALUES ('run-unread', 'sched-1', 's-sched-unread', ${T0 + 20}, ${T0 + 20}, 'succeeded', 'unread', NULL),
-                 ('run-archived', 'sched-1', 's-sched-archived', ${T0 + 21}, ${T0 + 21}, 'succeeded', 'archived', NULL),
-                 ('run-promoted', 'sched-1', 's-sched-promoted', ${T0 + 22}, ${T0 + 22}, 'succeeded', 'promoted', ${T0 + 25});
+          INSERT INTO schedule_runs (id, schedule_id, session_id, scheduled_for, started_at, outcome, summary, inbox_status, promoted_at)
+          VALUES ('run-unread', 'sched-1', 's-sched-unread', ${T0 + 20}, ${T0 + 20}, 'succeeded', '旧摘要', 'unread', NULL),
+                 ('run-archived', 'sched-1', 's-sched-archived', ${T0 + 21}, ${T0 + 21}, 'succeeded', NULL, 'archived', NULL),
+                 ('run-promoted', 'sched-1', 's-sched-promoted', ${T0 + 22}, ${T0 + 22}, 'succeeded', NULL, 'promoted', ${T0 + 25});
 
           -- 3. 历史 v11 孤儿 worker（未登记在 collab_members、title IS NULL、无真实非通知用户条目、至少一条 agent-message）
           INSERT INTO sessions (id, at, title, workspace) VALUES ('s-orphan-pure', ${T0 + 30}, NULL, '${JSON.stringify(ROOTS)}');
@@ -797,75 +819,78 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
         // 原条目与协作数据完整无损。
         expect((await Array.fromAsync(migrated.readEntries('s-user-untitled'))).map(e => textOf(e))).toEqual(['未命名但真实的提问'])
         expect(migrated.collaboration.getMember('s-coord', 'scout')?.sessionId).toBe('s-active-worker')
+
+        // 既有 schedules 与 schedule_runs 保留，新增列初始为缺省（NULL）。
+        const legacySchedule = migrated.schedules.get('sched-1')
+        expect(legacySchedule).toMatchObject({ id: 'sched-1', title: '晨检' })
+        expect(legacySchedule?.model).toBeUndefined()
+        const legacyRun = migrated.schedules.getRun('run-unread')
+        expect(legacyRun).toMatchObject({ id: 'run-unread', summary: '旧摘要' })
+        expect(legacyRun?.finalEntryId).toBeUndefined()
+        expect(legacyRun?.modelChoice).toBeUndefined()
+        expect(legacyRun?.modelProvider).toBeUndefined()
+        expect(legacyRun?.modelName).toBeUndefined()
+
+        // 迁移后可同时写入 schedules.model_json、schedule_runs.model_* 与 schedule_runs.final_entry_id。
+        const updatedSchedule = migrated.schedules.update({
+          id: 'sched-1',
+          model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+          now: T0 + 60,
+        })
+        expect(updatedSchedule?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+        migrated.createSession('sess-v15-new', T0 + 70, 'schedule')
+        const startedRun = migrated.schedules.recordRunStart({
+          id: 'run-v15-new',
+          scheduleId: 'sched-1',
+          sessionId: 'sess-v15-new',
+          scheduledFor: T0 + 70,
+          startedAt: T0 + 71,
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
+        })
+        expect(startedRun).toMatchObject({
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
+        })
+        const finishedRun = migrated.schedules.finishRun({
+          runId: 'run-v15-new',
+          outcome: 'succeeded',
+          endedAt: T0 + 80,
+          summary: '新摘要',
+          finalEntryId: 99,
+        })
+        expect(finishedRun?.run).toMatchObject({
+          finalEntryId: 99,
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
+        })
+        expect(migrated.schedules.getRun('run-v15-new')).toMatchObject({
+          finalEntryId: 99,
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
+        })
       } finally { migrated.close() }
 
-      // 重复引导与重开保持幂等。
+      // 重复引导与重开保持幂等（含手动重置 schema_version='14' 复跑 migrateV14toV15）。
       prepareRecordsDir(dir)
       const reopened = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
         expect(reopened.sessionKind('s-orphan-pure')).toBe('worker')
         expect(reopened.sessionKind('s-sched-unread')).toBe('schedule')
         expect(reopened.sessionKind('s-user-untitled')).toBe('user')
-      } finally { reopened.close() }
-    } finally { removeDataDir(dir) }
-  })
-
-  test('v14 库原地迁移至 v15：既有 schedule_runs 保留且 final_entry_id 为 NULL，新落定可持久化 final_entry_id', () => {
-    const dir = tempDataDir()
-    try {
-      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
-      store.schedules.create({
-        id: 's-v14',
-        title: '历史任务',
-        workspace: ROOTS[0]!,
-        prompt: '检查',
-        trigger: { kind: 'interval', everyMs: 60_000 },
-        nextRunAt: T0 + 60_000,
-        now: T0,
-      })
-      store.createSession('sess-v14', T0)
-      store.schedules.recordTerminalRun({
-        id: 'run-v14',
-        scheduleId: 's-v14',
-        sessionId: 'sess-v14',
-        scheduledFor: T0,
-        at: T0 + 5,
-        outcome: 'succeeded',
-        summary: '旧摘要',
-      })
-      store.close()
-
-      const v14 = new Database(databasePathOf(dir))
-      try {
-        v14.exec("ALTER TABLE sessions DROP COLUMN kind; ALTER TABLE schedule_runs DROP COLUMN final_entry_id; UPDATE records_meta SET value = '14' WHERE key = 'schema_version';")
-      } finally { v14.close() }
-
-      prepareRecordsDir(dir)
-      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
-      try {
-        const legacy = migrated.schedules.getRun('run-v14')
-        expect(legacy).toBeDefined()
-        expect(legacy?.summary).toBe('旧摘要')
-        expect(legacy?.finalEntryId).toBeUndefined()
-
-        migrated.createSession('sess-v15', T0 + 10)
-        migrated.schedules.recordRunStart({
-          id: 'run-v15',
-          scheduleId: 's-v14',
-          sessionId: 'sess-v15',
-          scheduledFor: T0 + 10,
-          startedAt: T0 + 10,
-        })
-        const settled = migrated.schedules.finishRun({
-          runId: 'run-v15',
-          outcome: 'succeeded',
-          endedAt: T0 + 20,
-          summary: '新摘要',
+        expect(reopened.schedules.get('sched-1')?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+        expect(reopened.schedules.getRun('run-v15-new')).toMatchObject({
           finalEntryId: 99,
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
         })
-        expect(settled?.run.finalEntryId).toBe(99)
-        expect(migrated.schedules.getRun('run-v15')?.finalEntryId).toBe(99)
-      } finally { migrated.close() }
+      } finally { reopened.close() }
     } finally { removeDataDir(dir) }
   })
 

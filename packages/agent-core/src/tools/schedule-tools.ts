@@ -8,6 +8,9 @@
  */
 
 import type {
+  ModelChoice,
+  ModelSwitchRequest,
+  ReasoningSetting,
   ScheduleExecutorReply,
   ScheduleExecutorRequest,
   ScheduleRecord,
@@ -54,6 +57,28 @@ type ScheduleCall =
 const WRITE_ACTIONS = new Set(['create', 'update', 'pause', 'resume', 'delete'])
 
 const MIN_INTERVAL_MS = 1_000
+const VALID_CHOICES: readonly ModelChoice[] = ['cantrip', 'spell', 'arcane']
+const VALID_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'auto', 'minimal'] as const
+
+const MODEL_SCHEMA = {
+  type: 'object',
+  description:
+    '可选；指定定时任务运行使用的模型档位（choice: cantrip / spell / arcane）与思考设置（reasoning）。create 省略时默认继承当前主会话模型并在确认卡上标出；update 省略时保留原模型设置。',
+  properties: {
+    choice: { type: 'string', enum: ['cantrip', 'spell', 'arcane'] },
+    reasoning: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['default', 'off', 'level', 'budget'] },
+        level: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'auto', 'minimal'] },
+        budgetTokens: { type: 'integer' },
+      },
+      required: ['mode'],
+      additionalProperties: false,
+    },
+  },
+  additionalProperties: false,
+} as const
 
 const TRIGGER_SCHEMA = {
   type: 'object',
@@ -85,6 +110,7 @@ const WRITABLE_PARAMETERS = {
     workspace: { type: 'string', description: '任务绑定的工作区绝对路径（list 时可作筛选条件）' },
     prompt: { type: 'string', description: 'create/update 触发时投递给独立会话的任务说明' },
     trigger: TRIGGER_SCHEMA,
+    model: MODEL_SCHEMA,
   },
   required: ['action'],
   additionalProperties: false,
@@ -160,6 +186,60 @@ function parseTrigger(raw: unknown): ScheduleTrigger {
   throw new Error('trigger.kind 须为 once / interval / cron')
 }
 
+function parseReasoning(raw: unknown): ReasoningSetting {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('model.reasoning 须为对象')
+  }
+  const obj = raw as Readonly<Record<string, unknown>>
+  rejectUnknownKeys(obj, ['mode', 'level', 'budgetTokens'], 'model.reasoning')
+  if (obj.mode === 'default') {
+    if (obj.level !== undefined || obj.budgetTokens !== undefined) throw new Error('model.reasoning mode=default 时不接受 level/budgetTokens')
+    return { mode: 'default' }
+  }
+  if (obj.mode === 'off') {
+    if (obj.level !== undefined || obj.budgetTokens !== undefined) throw new Error('model.reasoning mode=off 时不接受 level/budgetTokens')
+    return { mode: 'off' }
+  }
+  if (obj.mode === 'level') {
+    if (obj.budgetTokens !== undefined) throw new Error('model.reasoning mode=level 时不接受 budgetTokens')
+    if (typeof obj.level !== 'string' || !(VALID_REASONING_LEVELS as readonly string[]).includes(obj.level)) {
+      throw new Error(`model.reasoning.level 须为 ${VALID_REASONING_LEVELS.join(' / ')}`)
+    }
+    return { mode: 'level', level: obj.level as (typeof VALID_REASONING_LEVELS)[number] }
+  }
+  if (obj.mode === 'budget') {
+    if (obj.level !== undefined) throw new Error('model.reasoning mode=budget 时不接受 level')
+    if (typeof obj.budgetTokens !== 'number' || !Number.isSafeInteger(obj.budgetTokens) || obj.budgetTokens <= 0) {
+      throw new Error('model.reasoning.budgetTokens 须为正整数')
+    }
+    return { mode: 'budget', budgetTokens: obj.budgetTokens }
+  }
+  throw new Error('model.reasoning.mode 须为 default / off / level / budget')
+}
+
+function parseModelRequest(raw: unknown): ModelSwitchRequest {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('model 须为对象')
+  }
+  const obj = raw as Readonly<Record<string, unknown>>
+  rejectUnknownKeys(obj, ['choice', 'reasoning'], 'model')
+  let choice: ModelChoice | undefined
+  if (obj.choice !== undefined) {
+    if (typeof obj.choice !== 'string' || !(VALID_CHOICES as readonly string[]).includes(obj.choice)) {
+      throw new Error('model.choice 须为 cantrip / spell / arcane')
+    }
+    choice = obj.choice as ModelChoice
+  }
+  const reasoning = obj.reasoning === undefined ? undefined : parseReasoning(obj.reasoning)
+  if (choice === undefined && reasoning === undefined) {
+    throw new Error('model 至少需指定 choice 或 reasoning')
+  }
+  return {
+    ...(choice === undefined ? {} : { choice }),
+    ...(reasoning === undefined ? {} : { reasoning }),
+  }
+}
+
 function parseScheduleArgs(
   args: Readonly<Record<string, unknown>>,
   writable: boolean,
@@ -182,7 +262,7 @@ function parseScheduleArgs(
     throw new Error(`当前运行上下文禁止定时任务写操作（${action}），仅允许 list / inspect`)
   }
   if (action === 'create') {
-    rejectUnknownKeys(args, ['action', 'title', 'workspace', 'prompt', 'trigger'], 'schedule(create)')
+    rejectUnknownKeys(args, ['action', 'title', 'workspace', 'prompt', 'trigger', 'model'], 'schedule(create)')
     const title = requiredString(args, 'title')
     const workspace = optionalString(args, 'workspace') ?? defaultWorkspace?.trim()
     if (!workspace) {
@@ -190,17 +270,26 @@ function parseScheduleArgs(
     }
     const prompt = requiredString(args, 'prompt')
     const trigger = parseTrigger(args.trigger)
-    return { action: 'create', title, workspace, prompt, trigger }
+    const model = args.model === undefined ? undefined : parseModelRequest(args.model)
+    return {
+      action: 'create',
+      title,
+      workspace,
+      prompt,
+      trigger,
+      ...(model === undefined ? {} : { model }),
+    }
   }
   if (action === 'update') {
-    rejectUnknownKeys(args, ['action', 'id', 'title', 'workspace', 'prompt', 'trigger'], 'schedule(update)')
+    rejectUnknownKeys(args, ['action', 'id', 'title', 'workspace', 'prompt', 'trigger', 'model'], 'schedule(update)')
     const id = requiredString(args, 'id')
     const title = optionalString(args, 'title')
     const workspace = optionalString(args, 'workspace')
     const prompt = optionalString(args, 'prompt')
     const trigger = args.trigger === undefined ? undefined : parseTrigger(args.trigger)
-    if (title === undefined && workspace === undefined && prompt === undefined && trigger === undefined) {
-      throw new Error('schedule(update) 至少需提供 title / workspace / prompt / trigger 之一')
+    const model = args.model === undefined ? undefined : parseModelRequest(args.model)
+    if (title === undefined && workspace === undefined && prompt === undefined && trigger === undefined && model === undefined) {
+      throw new Error('schedule(update) 至少需提供 title / workspace / prompt / trigger / model 之一')
     }
     return {
       action: 'update',
@@ -209,6 +298,7 @@ function parseScheduleArgs(
       ...(workspace === undefined ? {} : { workspace }),
       ...(prompt === undefined ? {} : { prompt }),
       ...(trigger === undefined ? {} : { trigger }),
+      ...(model === undefined ? {} : { model }),
     }
   }
   rejectUnknownKeys(args, ['action', 'id'], `schedule(${action})`)
@@ -225,11 +315,24 @@ function formatTime(at: number | null): string {
   return at === null ? '无' : new Date(at).toISOString()
 }
 
+function formatModelRequest(model: ModelSwitchRequest): string {
+  const parts: string[] = []
+  if (model.choice !== undefined) parts.push(model.choice)
+  if (model.reasoning !== undefined && model.reasoning.mode !== 'default') {
+    if (model.reasoning.mode === 'off') parts.push('reasoning=off')
+    else if (model.reasoning.mode === 'level') parts.push(`reasoning=${model.reasoning.level}`)
+    else if (model.reasoning.mode === 'budget') parts.push(`reasoning=budget:${model.reasoning.budgetTokens}`)
+  }
+  return parts.join(':')
+}
+
 function formatScheduleLine(schedule: ScheduleRecord): string {
+  const modelText = schedule.model === undefined ? undefined : formatModelRequest(schedule.model)
   const bits = [
     `${schedule.id} · ${schedule.title}`,
     `status=${schedule.status}`,
     `trigger=${formatTrigger(schedule.trigger)}`,
+    ...(modelText ? [`model=${modelText}`] : []),
     `next=${formatTime(schedule.nextRunAt)}`,
     `workspace=${schedule.workspace}`,
     ...(schedule.consecutiveFailures > 0 ? [`failures=${schedule.consecutiveFailures}`] : []),
@@ -240,12 +343,14 @@ function formatScheduleLine(schedule: ScheduleRecord): string {
 
 function formatRunLine(run: ScheduleRunRecord): string {
   const summary = run.summary ?? run.error
+  const modelBits = [run.modelChoice, run.modelProvider && run.modelName ? `${run.modelProvider}/${run.modelName}` : run.modelName].filter(Boolean)
   return [
     `- ${run.id}`,
     `outcome=${run.outcome}`,
     `inbox=${run.inboxStatus}`,
     `scheduled=${formatTime(run.scheduledFor)}`,
     `session=${run.sessionId}`,
+    ...(modelBits.length > 0 ? [`model=${modelBits.join(':')}`] : []),
     ...(summary ? [`summary=${summary}`] : []),
   ].join(' · ')
 }

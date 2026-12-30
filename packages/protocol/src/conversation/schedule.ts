@@ -7,6 +7,8 @@
  */
 
 import type { SessionId } from '../shared/ids.ts'
+import type { ModelChoice } from '../shared/model.ts'
+import type { ModelSwitchRequest } from './control.ts'
 
 /** 触发规则：单次、固定间隔或带 IANA 时区的标准 5 字段 cron。 */
 export type ScheduleTrigger =
@@ -33,6 +35,8 @@ export type ScheduleRecord = {
   readonly workspace: string
   readonly prompt: string
   readonly trigger: ScheduleTrigger
+  /** 可选运行模型配置；缺省时在触发运行期按全局 `defaultTier`（兜底 `spell`）解析。 */
+  readonly model?: ModelSwitchRequest
   readonly status: ScheduleStatus
   readonly consecutiveFailures: number
   readonly nextRunAt: number | null
@@ -57,6 +61,10 @@ export type ScheduleRunRecord = {
   readonly inboxStatus: ScheduleInboxStatus
   readonly promotedAt: number | null
   readonly finalEntryId?: number
+  /** 实际运行生效的模型档位、连接与精确型号（审计用，历史旧行缺省）。 */
+  readonly modelChoice?: ModelChoice
+  readonly modelProvider?: string
+  readonly modelName?: string
 }
 
 // —— 控制面命令 ——
@@ -82,6 +90,7 @@ export type ScheduleCreateCommand = {
   readonly workspace: string
   readonly prompt: string
   readonly trigger: ScheduleTrigger
+  readonly model?: ModelSwitchRequest
 }
 
 export type ScheduleUpdateCommand = {
@@ -92,6 +101,7 @@ export type ScheduleUpdateCommand = {
   readonly workspace?: string
   readonly prompt?: string
   readonly trigger?: ScheduleTrigger
+  readonly model?: ModelSwitchRequest
 }
 
 export type SchedulePauseCommand = {
@@ -188,6 +198,7 @@ export type ScheduleExecutorRequest =
       readonly workspace: string
       readonly prompt: string
       readonly trigger: ScheduleTrigger
+      readonly model?: ModelSwitchRequest
     }
   | {
       readonly action: 'update'
@@ -196,6 +207,7 @@ export type ScheduleExecutorRequest =
       readonly workspace?: string
       readonly prompt?: string
       readonly trigger?: ScheduleTrigger
+      readonly model?: ModelSwitchRequest
     }
   | { readonly action: 'pause'; readonly id: string }
   | { readonly action: 'resume'; readonly id: string }

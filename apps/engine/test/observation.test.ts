@@ -76,7 +76,7 @@ describe('无执行者的真实只读目录', () => {
     try {
       const models = await answer({ type: 'model.list' }, g.context, 'model.catalog')
       expect(models.entries.map((row) => row.provider)).toEqual(['ds'])
-      expect(models.current).toEqual({ choice: 'cantrip' as const, provider: 'ds', model: 'deepseek-flash', protocol: 'responses', endpoint: 'https://api.deepseek.com' })
+      expect(models.current).toEqual({ choice: 'spell' as const, provider: 'ds', model: 'deepseek-flash', protocol: 'responses', endpoint: 'https://api.deepseek.com' })
       const providers = await answer({ type: 'provider.list' }, g.context, 'provider.catalog')
       expect(providers.vendors.length).toBeGreaterThan(0)
       expect(providers.entries).toEqual(models.entries)

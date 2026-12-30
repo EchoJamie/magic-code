@@ -256,6 +256,9 @@ struct WorkbenchInbox: View {
                     if let git = reportGit, let name = git.branch ?? git.shortSha {
                         Text((git.isWorktree ? "⑂ " : "⎇ ") + name).foregroundStyle(style.purple)
                     }
+                    if let modelLabel = report.modelLabel {
+                        Text(modelLabel)
+                    }
                     Text(Date(timeIntervalSince1970: report.scheduledFor / 1000), format: .dateTime.month().day().hour().minute())
                     if let end = report.endedAt {
                         let duration = Int((end - report.startedAt) / 1000)

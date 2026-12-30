@@ -663,17 +663,16 @@ describe('思考载荷回传、分离提炼与网页提炼路由', () => {
         { kind: 'text', text: 'reply-a2' },
       ])
       const selections = {
-        a: { choice: 'cantrip' as const, provider: 'service-a', model: 'A/Exact:2026', protocol: 'chat-completions' as const, endpoint: `${llm.origin}/service-a/v1` },
-        b: { choice: 'spell' as const, provider: 'service-b', model: 'B/Exact:2026', protocol: 'chat-completions' as const, endpoint: `${llm.origin}/service-b/v2` },
+        a: { choice: 'spell' as const, provider: 'service-a', model: 'A/Exact:2026', protocol: 'chat-completions' as const, endpoint: `${llm.origin}/service-a/v1` },
+        b: { choice: 'cantrip' as const, provider: 'service-b', model: 'B/Exact:2026', protocol: 'chat-completions' as const, endpoint: `${llm.origin}/service-b/v2` },
       }
       const stage = makeLightToolsStage({
         providers: Object.fromEntries(
           Object.values(selections).map((s) => [s.provider, { protocol: s.protocol, baseURL: s.endpoint, auth: 'none' }]),
         ),
         models: {
-          default: { provider: selections.a.provider, model: selections.a.model },
-          cantrip: { provider: selections.a.provider, model: selections.a.model },
-          spell: { provider: selections.b.provider, model: selections.b.model },
+          spell: { provider: selections.a.provider, model: selections.a.model },
+          cantrip: { provider: selections.b.provider, model: selections.b.model },
         },
       })
       const assembly = stage.assemble({
@@ -696,7 +695,7 @@ describe('思考载荷回传、分离提炼与网页提炼路由', () => {
         const a = assembly.session!
         const b = await sessionCommand({ type: 'session.new' })
         expect(b).not.toBe(a)
-        expect(assembly.switchModel({ choice: 'spell' })).toEqual({ ok: true, selection: selections.b })
+        expect(assembly.switchModel({ choice: 'cantrip' })).toEqual({ ok: true, selection: selections.b })
         await handle.submit('B_FIRST')
         expect(await sessionCommand({ type: 'session.open', session: a })).toBe(a)
         const current = assembly.models?.current()

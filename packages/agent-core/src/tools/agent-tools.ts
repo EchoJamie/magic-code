@@ -452,7 +452,7 @@ export function defineAgentTools(
     spec: {
       name: 'agent',
       summary:
-        '管理协作 worker（仅协调者可用，两层扁平结构）：spawn 创建唯一短 slug 成员（自动发 @<name> <brief> 上板，可绑定配置 agentRoles 的 role、workspace:inherit|worktree 隔离工作树、model 档位、readonly 只读与 taskId）；status 查名册/游标/worktree 与系统 last_error；model 为 waiting 成员在位切模型保留上下文；stop 停止指定或全部运行中 worker（不隐式删未合入 worktree）。',
+        '管理协作 worker（仅协调者可用，两层扁平结构）：spawn 创建唯一短 slug 成员（自动发 @<name> <brief> 上板，可绑定配置 agentRoles 的 role、workspace:inherit|worktree 隔离工作树、model 档位、readonly 只读与 taskId；省略 model 时默认继承协调者当前模型，也可按任务需要显式指定 cantrip/spell/arcane）；status 查名册/游标/worktree 与系统 last_error；model 为 waiting 成员在位切模型保留上下文；stop 停止指定或全部运行中 worker（不隐式删未合入 worktree）。',
       parameters: {
         type: 'object',
         properties: {
@@ -463,6 +463,7 @@ export function defineAgentTools(
           workspace: { type: 'string', enum: ['inherit', 'worktree'], description: 'inherit 共享工作区（只读或低冲突），worktree 分配独立 git worktree' },
           model: {
             type: 'object',
+            description: '可选；省略时按 role.model → 协调者当前模型继承，也可按任务复杂度显式指定 cantrip / spell / arcane 及 reasoning',
             properties: {
               choice: { type: 'string', enum: ['cantrip', 'spell', 'arcane'] },
               reasoning: {

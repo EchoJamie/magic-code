@@ -122,7 +122,7 @@ export async function collaborationRuntime(
     }
   } })
   const configPath = join(magic.base, 'config.json')
-  writeFileSync(configPath, JSON.stringify({ dataDir, workspaceRoots: [workspace], models: options.models ?? {default: {provider: "controlled", model: 'entry-model'}, cantrip: {provider: "controlled", model: 'entry-model'}, spell: {provider: "controlled", model: 'member-model'}, arcane: {provider: "controlled", model: 'descendant-model'}},
+  writeFileSync(configPath, JSON.stringify({ dataDir, workspaceRoots: [workspace], defaultTier: 'cantrip', models: options.models ?? {default: {provider: "controlled", model: 'entry-model'}, cantrip: {provider: "controlled", model: 'entry-model'}, spell: {provider: "controlled", model: 'member-model'}, arcane: {provider: "controlled", model: 'descendant-model'}},
     providers: { controlled: { protocol: 'chat-completions', modelOverrides: Object.fromEntries(['entry-model', 'member-model', 'descendant-model', 'changed-model'].map(id => [id, { reasoningSupport: { disable: true, levels: ['low', 'high'] } }])), baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'local-controlled-only' },
       // 供网页查询工具（`web_fetch`）测试使用的可控连接配置。
       web: { vendor: 'deepseek', apiKey: 'web-controlled-only' } },

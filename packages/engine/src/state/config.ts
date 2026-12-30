@@ -2,6 +2,7 @@ import { isLogLevel } from '@magic/protocol'
 
 
 import { readFileSync } from 'node:fs'
+import { effectiveDefaultTier } from './default-tier.ts'
 import { configStamp } from './fingerprint.ts'
 import { dirname, resolve } from 'node:path'
 import type {
@@ -635,7 +636,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   // 网页服务——引用一条已有的 DeepSeek 官方连接；不另存凭据。
   const web = raw['web'] === undefined ? undefined : asWeb(raw['web'], path)
   const providerId = configuredModels === undefined ? undefined
-    : configuredModels[defaultTier ?? 'cantrip']?.provider
+    : configuredModels[effectiveDefaultTier(defaultTier, configuredModels)]?.provider
   const provider = providerId === undefined ? undefined : providers[providerId]
   const agentRoles = raw['agentRoles'] === undefined ? undefined : asAgentRoles(raw['agentRoles'], path, home)
 
@@ -720,7 +721,7 @@ export function describeConfig(loaded: LoadedConfig): string {
     : `环境变量 ${apiKeyEnvVarOf(loaded.providerId)}`
   // 型号可能还没选过（新接入的连接）——那就不印那一格，不写「（undefined）」。
   // 开局档位记录指向的档的型号（Default 不是档位，是这条记录本身）。
-  const bootTier = loaded.config.defaultTier ?? 'cantrip'
+  const bootTier = effectiveDefaultTier(loaded.config.defaultTier, loaded.config.models)
   const model = loaded.config.models?.[bootTier]?.model === undefined ? '' : `（${loaded.config.models?.[bootTier]?.model}）`
 
   return (

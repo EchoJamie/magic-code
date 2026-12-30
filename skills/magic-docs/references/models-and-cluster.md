@@ -23,7 +23,7 @@
   - `cantrip`：轻量快速档；**网页提炼（`web_fetch`）与上下文压缩（`/compact`）固定使用此档并关闭思考**。
   - `spell`：主力日常开发档。
   - `arcane`：高强度复杂分析与深度审查档。
-- **`defaultTier` 记录**：记录开局默认使用的档位（`cantrip` / `spell` / `arcane`，缺省为 `cantrip`）。每次通过 `/model` 切档会更新此记录。**`"default"` 不是独立档位名**，`--model` 参数与 `models` 配置键仅接受 `cantrip` / `spell` / `arcane`。
+- **`defaultTier` 记录**：记录开局默认使用的档位（`cantrip` / `spell` / `arcane`；未设置时按统一兜底解析：优先 `spell`，其次 `arcane`、`cantrip`，单档配置亦可正常工作）。每次通过 `/model` 切档会更新此记录。**`"default"` 不是独立档位名**，`--model` 参数与 `models` 配置键仅接受 `cantrip` / `spell` / `arcane`。
 - **独立思考强度（`reasoning`）**：与 `models` 映射解耦，挂在会话或成员维度：
   - `default`：不发送思考参数，由服务端决定。
   - `off`：显式关闭思考（与 `default` 不同）。

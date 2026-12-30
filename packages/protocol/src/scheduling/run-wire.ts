@@ -273,6 +273,8 @@ export type ExecutorToManager =
       readonly session: string | null
       /** 工作区整组根（规范形 · 声明序）——登记里要它。 */
       readonly workspace: readonly string[]
+      /** 执行者装配完成后当前生效的模型选择（主会话派生 Worker 与定时任务默认继承据此读真值）。 */
+      readonly model?: AgentModelConfig
     }
   /**
    * **这一代开工了**——发现那一跳跑完、恢复跑完、可以收命令了。

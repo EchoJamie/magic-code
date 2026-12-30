@@ -19,7 +19,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | --- | --- | --- |
 | `providers` | 对象 | 连接配置表，键为自定义连接 ID（含 `vendor`/`region` 或自定义 `baseURL`/`protocol`/`auth`/`apiKey`/`modelOverrides`） |
 | `models` | 对象 | `cantrip` / `spell` / `arcane` 三档映射到 `{ provider, model }` |
-| `defaultTier` | 字符串 | 开局默认档位：`cantrip` / `spell` / `arcane`（默认 `cantrip`），随 `/model` 切档更新 |
+| `defaultTier` | 字符串 | 开局默认档位：`cantrip` / `spell` / `arcane`（未设置时按统一兜底解析：优先 `spell`，其次 `arcane`、`cantrip`），随 `/model` 切档更新 |
 | `web` | 对象 | `{ "provider": "<DeepSeek官方连接ID>" }`，供 `web_search` 与 `web_fetch` 使用 |
 | `workspaceRoots` | 字符串数组 | 显式接管工作区根列表（第一项为默认根；支持 `~`）；缺省则使用启动目录 |
 | `rules` | 对象 | `{ "sources"?: string[], "linkSources"?: string[] }` 补充规约与放行链接目标 |
@@ -105,9 +105,9 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
    - 若指定 `readonly: true`，工具严格收窄为只读文件/检索、网页、`skill`、`plan`、`history_read`、`board` 与 `worktree`（只读 `list`），禁用 `exec`、`write`、`edit` 与外部 `mcp__*` 工具。
    - 若同时配置了 `role.tools`，取角色清单与上述安全边界的交集，并保留 `board`、`plan`、`history_read`。
 3. **模型选择优先级**：
-   - `spawn` 显式传入的 `model.choice` 覆盖 `role.model.choice`；
-   - 若 `spawn` 仅传入 `model.reasoning` 未传 `choice`，保留 `role.model.choice` 并应用新的 `reasoning`；
-   - 若 `spawn` 未传 `model`，采用 `role.model`；角色也未指定时回退协调者当前有效模型或全局 `defaultTier`。
+   - `agent(spawn)` 显式传入的 `model` > `agentRoles.<role>.model` > 协调者（主会话）当前实际有效模型 > 全局 `config.defaultTier` > 全局兜底（优先 `spell`，其次 `arcane`、`cantrip`）；
+   - `spawn` 显式传入 `model.choice` 时覆盖 `role.model.choice`；仅传入 `model.reasoning` 未传 `choice` 时，保留 `role.model.choice`（或协调者当前档位）并应用新的 `reasoning`；
+   - `spawn` 省略 `model` 时，若配置了 `role.model` 则用角色模型，否则默认继承协调者当前实际有效模型（含切换 `/model` 或伴侣切模后的最新模型），也可按任务复杂度显式指定 `cantrip` / `spell` / `arcane`。
 
 ## 5. 角色排障
 

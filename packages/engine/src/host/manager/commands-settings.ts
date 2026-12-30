@@ -12,7 +12,7 @@ import {
   type SettingsAction,
 } from '@magic/protocol'
 import { resolveConnection } from '@magic/agent-core'
-import { configStamp, loadConfig } from '../../state/index.ts'
+import { configStamp, effectiveDefaultTier, loadConfig } from '../../state/index.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
 import { createSettings } from '../../state/settings.ts'
 import { createWorkEnvironment } from '../../state/work-environment.ts'
@@ -165,7 +165,7 @@ export function installSettingsCommands(ctx: ManagerContext): {
             break
           case 'model.refresh': {
             const loaded = loadConfig({ magic: options.magic })
-            const tier = conn.switch?.choice ?? loaded.config.defaultTier ?? 'cantrip'
+            const tier = conn.switch?.choice ?? effectiveDefaultTier(loaded.config.defaultTier, loaded.config.models)
             const fallbackProvider = loaded.config.models?.[tier]?.provider
             const provider = command.provider ?? selection?.provider ?? fallbackProvider
             if (!provider) throw new Error('尚未选择可刷新的供应商')

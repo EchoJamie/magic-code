@@ -13,6 +13,8 @@ test('agent 工具：仅 coordinator 持有，严格校验 spawn / status / mode
   const board = tools.find(t => t.spec.name === 'board')!
   expect(agent).toBeDefined()
   expect(board).toBeDefined()
+  expect(agent.spec.summary).toContain('省略 model')
+  expect(agent.spec.summary).toContain('cantrip/spell/arcane')
 
   const ctx = { signal: undefined, onOutput: undefined, entry: { sessionId: 'root', entryId: 10 } }
 

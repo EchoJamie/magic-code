@@ -25,6 +25,8 @@ export type CollaborationActionsDeps = {
   readonly records: CollaborationRecords
   readonly loadConfig: (sessionId: SessionId) => Promise<MagicConfig | undefined>
   readonly newSession: (input: { readonly originSession: SessionId; readonly at: Timestamp }) => Promise<SessionId>
+  /** 读取目标会话当前实际生效的模型（活执行者 / 会话摘要），确保协调者与派生默认始终与主会话同步。 */
+  readonly currentSessionModel?: (sessionId: SessionId) => AgentModelConfig | undefined | Promise<AgentModelConfig | undefined>
   readonly resolveModel: (input: {
     readonly session: SessionId
     readonly defaults?: AgentModelConfig
@@ -81,8 +83,20 @@ export function createCollaborationActions(deps: CollaborationActionsDeps): Coll
 
   async function ensureActor(actorSession: SessionId, at: Timestamp): Promise<{ readonly collabId: CollaborationId; readonly self: CollabMember }> {
     const existing = records.collabForSession(actorSession)
-    if (existing !== undefined) return existing
-    const defaultModel = await deps.resolveModel({ session: actorSession }).catch(() => undefined)
+    if (existing !== undefined) {
+      if (existing.self.name === 'coordinator' && deps.currentSessionModel !== undefined) {
+        const fresh = await Promise.resolve(deps.currentSessionModel(actorSession)).catch(() => undefined)
+        if (fresh !== undefined && JSON.stringify(fresh) !== JSON.stringify(existing.self.model)) {
+          const updated = records.updateMemberModel(existing.collabId, 'coordinator', fresh, at)
+          return { collabId: existing.collabId, self: updated ?? { ...existing.self, model: fresh } }
+        }
+      }
+      return existing
+    }
+    const liveModel = deps.currentSessionModel === undefined
+      ? undefined
+      : await Promise.resolve(deps.currentSessionModel(actorSession)).catch(() => undefined)
+    const defaultModel = liveModel ?? (await deps.resolveModel({ session: actorSession }).catch(() => undefined))
     const coord = records.ensureCoordinator({
       collabId: actorSession,
       sessionId: actorSession,

@@ -28,7 +28,7 @@ struct InboxReportOriginCard: View {
             }.padding(.horizontal, 14).padding(.vertical, 10)
             style.hairline.frame(height: 0.5)
             VStack(alignment: .leading, spacing: 6) {
-                Text([date, duration, workspace].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(style.muted)
+                Text([date, duration, workspace, report.modelLabel].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(style.muted)
                 if let error = report.error {
                     Text(error).font(.system(size: 14)).lineSpacing(3)
                         .foregroundStyle(report.outcome.color(style)).textSelection(.enabled)

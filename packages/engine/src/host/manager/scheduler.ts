@@ -12,11 +12,16 @@
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type {
+  AgentModelConfig,
   ChoiceInputAnswer,
   ChoiceInputQuestion,
   EventDataOf,
+  ModelChoice,
+  ModelSwitchRequest,
+  ReasoningSetting,
   ScheduleChangedAction,
   ScheduleCommand,
+  ScheduleExecutorRequest,
   ScheduleInboxStatus,
   ScheduleRecord,
   ScheduleRunFinalOutcome,
@@ -36,6 +41,9 @@ import {
   nextTimerDelayMs,
   validateScheduleTrigger,
 } from '../../data/index.ts'
+import { effectiveDefaultTier, loadConfig } from '../../state/index.ts'
+import { resolveManagedModelSync } from '../../state/agent-models.ts'
+import { tierForModel } from '../../state/observation.ts'
 import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import type { ManagerContext } from './context.ts'
@@ -58,6 +66,7 @@ export type ScheduleLaunchRequest = {
   readonly promptText: string
   readonly workspaceKey: string
   readonly manual: boolean
+  readonly resolvedModel?: AgentModelConfig
   readonly onInputRef?: (ref: string) => void
 }
 
@@ -65,25 +74,7 @@ export type ScheduleLaunchOutcome =
   | { readonly ok: true; readonly executor?: Executor }
   | { readonly ok: false; readonly error: string }
 
-export type ScheduleMutationPayload =
-  | {
-      readonly action: 'create'
-      readonly title: string
-      readonly workspace: string
-      readonly prompt: string
-      readonly trigger: ScheduleTrigger
-    }
-  | {
-      readonly action: 'update'
-      readonly id: string
-      readonly title?: string
-      readonly workspace?: string
-      readonly prompt?: string
-      readonly trigger?: ScheduleTrigger
-    }
-  | { readonly action: 'pause'; readonly id: string }
-  | { readonly action: 'resume'; readonly id: string }
-  | { readonly action: 'delete'; readonly id: string }
+export type ScheduleMutationPayload = ScheduleExecutorRequest
 
 export type ScheduleMutationOutcome =
   | {
@@ -148,7 +139,13 @@ export type ManagerScheduler = {
     readonly limit?: number
   }) => readonly ScheduleRunRecord[]
   readonly create: (
-    input: { readonly title: string; readonly workspace: string; readonly prompt: string; readonly trigger: ScheduleTrigger },
+    input: {
+      readonly title: string
+      readonly workspace: string
+      readonly prompt: string
+      readonly trigger: ScheduleTrigger
+      readonly model?: ModelSwitchRequest
+    },
     requestId?: string,
   ) => ScheduleRecord
   readonly update: (
@@ -158,6 +155,7 @@ export type ManagerScheduler = {
       readonly workspace?: string
       readonly prompt?: string
       readonly trigger?: ScheduleTrigger
+      readonly model?: ModelSwitchRequest
     },
     requestId?: string,
   ) => ScheduleRecord | undefined
@@ -258,15 +256,101 @@ export function buildScheduledPrompt(schedule: ScheduleRecord): string {
   ].join('\n')
 }
 
+const VALID_MODEL_CHOICES: readonly ModelChoice[] = ['cantrip', 'spell', 'arcane']
+const VALID_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'auto', 'minimal'] as const
+
+function validateReasoningInput(raw: unknown): ReasoningSetting {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('model.reasoning 须为对象')
+  }
+  const obj = raw as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'mode' && key !== 'level' && key !== 'budgetTokens') {
+      throw new Error(`model.reasoning 不接受字段 ${key}`)
+    }
+  }
+  if (obj.mode === 'default' || obj.mode === 'off') {
+    if (obj.level !== undefined || obj.budgetTokens !== undefined) {
+      throw new Error(`model.reasoning mode=${obj.mode} 时不接受 level/budgetTokens`)
+    }
+    return { mode: obj.mode }
+  }
+  if (obj.mode === 'level') {
+    if (obj.budgetTokens !== undefined) throw new Error('model.reasoning mode=level 时不接受 budgetTokens')
+    if (typeof obj.level !== 'string' || !(VALID_REASONING_LEVELS as readonly string[]).includes(obj.level)) {
+      throw new Error(`model.reasoning.level 须为 ${VALID_REASONING_LEVELS.join(' / ')}`)
+    }
+    return { mode: 'level', level: obj.level as (typeof VALID_REASONING_LEVELS)[number] }
+  }
+  if (obj.mode === 'budget') {
+    if (obj.level !== undefined) throw new Error('model.reasoning mode=budget 时不接受 level')
+    if (typeof obj.budgetTokens !== 'number' || !Number.isSafeInteger(obj.budgetTokens) || obj.budgetTokens <= 0) {
+      throw new Error('model.reasoning.budgetTokens 须为正整数')
+    }
+    return { mode: 'budget', budgetTokens: obj.budgetTokens }
+  }
+  throw new Error('model.reasoning.mode 须为 default / off / level / budget')
+}
+
+function validateModelSwitchInput(model: unknown): ModelSwitchRequest {
+  if (typeof model !== 'object' || model === null || Array.isArray(model)) {
+    throw new Error('model 须为对象')
+  }
+  const obj = model as Readonly<Record<string, unknown>>
+  for (const key of Object.keys(obj)) {
+    if (key !== 'choice' && key !== 'reasoning') {
+      throw new Error(`模型选择不接受 ${key}；请选择 Cantrip、Spell 或 Arcane`)
+    }
+  }
+  let choice: ModelChoice | undefined
+  if (obj.choice !== undefined) {
+    if (typeof obj.choice !== 'string' || !(VALID_MODEL_CHOICES as readonly string[]).includes(obj.choice)) {
+      throw new Error('未知模型档位；只能选择 cantrip / spell / arcane')
+    }
+    choice = obj.choice as ModelChoice
+  }
+  const reasoning = obj.reasoning === undefined ? undefined : validateReasoningInput(obj.reasoning)
+  if (choice === undefined && reasoning === undefined) {
+    throw new Error('请选择模型档位，或设置思考等级')
+  }
+  return {
+    ...(choice === undefined ? {} : { choice }),
+    ...(reasoning === undefined ? {} : { reasoning }),
+  }
+}
+
+const tierLabelOf = (choice: ModelChoice): string => choice[0]!.toUpperCase() + choice.slice(1)
+
+function formatModelSwitchLabel(model: ModelSwitchRequest | undefined): string {
+  if (model === undefined || model.choice === undefined) return '跟随默认档位'
+  const base = tierLabelOf(model.choice)
+  const reasoning = model.reasoning
+  if (reasoning === undefined || reasoning.mode === 'default') return base
+  if (reasoning.mode === 'off') return `${base} · 思考 off`
+  if (reasoning.mode === 'level') return `${base} · 思考 ${reasoning.level}`
+  return `${base} · 思考 budget:${reasoning.budgetTokens}`
+}
+
+type ConfirmModelNote = {
+  readonly model?: ModelSwitchRequest
+  readonly origin?: 'inherited' | 'explicit' | 'default' | 'unchanged'
+}
+
 function buildConfirmationQuestion(
   requestId: string,
   session: string,
   request: ScheduleMutationPayload,
   existing: ScheduleRecord | undefined,
   nowMs: number,
+  modelNote?: ConfirmModelNote,
 ): ChoiceInputQuestion {
   if (request.action === 'create') {
     const nextRun = computeNextRunAt(request.trigger, nowMs)
+    const originLabel = modelNote?.origin === 'inherited'
+      ? '继承当前会话'
+      : modelNote?.origin === 'explicit'
+        ? '显式指定'
+        : '默认档位'
     return {
       kind: 'choice-input',
       requestId,
@@ -275,6 +359,7 @@ function buildConfirmationQuestion(
       summary: [
         `标题：${request.title.trim()}`,
         `工作区：${normalizeScheduleWorkspace(request.workspace)}`,
+        `模型：${formatModelSwitchLabel(modelNote?.model ?? request.model)}（${originLabel}）`,
         `频率：${formatScheduleCadence(request.trigger)}`,
         `下次触发：${nextRun === null ? '无' : formatShortTime(nextRun)}`,
         `任务内容：${clipText(request.prompt.replace(/\s+/g, ' '), PROMPT_PREVIEW_MAX_CHARS)}`,
@@ -291,6 +376,9 @@ function buildConfirmationQuestion(
     const targetTrigger = request.trigger ?? existing?.trigger
     const nextRun = targetTrigger === undefined ? null : computeNextRunAt(targetTrigger, nowMs)
     const targetPrompt = request.prompt ?? existing?.prompt ?? ''
+    const modelLine = modelNote?.origin === 'explicit'
+      ? `模型：${formatModelSwitchLabel(modelNote.model ?? request.model)}（显式指定）`
+      : `模型：${formatModelSwitchLabel(existing?.model)}（未变更）`
     return {
       kind: 'choice-input',
       requestId,
@@ -299,6 +387,7 @@ function buildConfirmationQuestion(
       summary: [
         `标题：${targetTitle}`,
         `工作区：${targetWorkspace}`,
+        modelLine,
         `频率：${targetTrigger === undefined ? '（未变更）' : formatScheduleCadence(targetTrigger)}`,
         `下次触发：${nextRun === null ? '无' : formatShortTime(nextRun)}`,
         `任务内容：${clipText(targetPrompt.replace(/\s+/g, ' '), PROMPT_PREVIEW_MAX_CHARS)}`,
@@ -319,6 +408,7 @@ function buildConfirmationQuestion(
     summary: [
       `标题：${existing?.title ?? request.id}`,
       `工作区：${existing?.workspace ?? '（未知）'}`,
+      ...(existing === undefined ? [] : [`模型：${formatModelSwitchLabel(existing.model)}`]),
       `频率：${existing === undefined ? '（未知）' : formatScheduleCadence(existing.trigger)}`,
       `下次触发：${request.action === 'resume' ? (nextRun === null ? '无' : formatShortTime(nextRun)) : '无'}`,
       ...(existing === undefined
@@ -656,6 +746,94 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     inFlightTasks.add(task)
   }
 
+  function loadConfigSafe() {
+    try {
+      return loadConfig({ magic: ctx.options.magic })
+    } catch {
+      return undefined
+    }
+  }
+
+  function resolveCallerModel(executor: Executor): ModelSwitchRequest | undefined {
+    const live = executor.run.model
+    if (live !== undefined) {
+      return {
+        choice: live.choice,
+        ...(live.reasoning === undefined ? {} : { reasoning: live.reasoning }),
+      }
+    }
+    const session = executor.run.session
+    if (session === null || ctx.storeClosed) return undefined
+    const effective = ctx.sessionEffectiveModel?.(session)
+    if (effective !== undefined) {
+      return {
+        choice: effective.choice,
+        ...(effective.reasoning === undefined ? {} : { reasoning: effective.reasoning }),
+      }
+    }
+    const member = store.collaboration.getMemberBySession(session)
+    const summary = store.readSessionSummary(session)
+    if (summary?.modelChoice !== undefined) {
+      const reasoning = member?.model !== undefined && member.model.choice === summary.modelChoice
+        ? member.model.reasoning
+        : undefined
+      return {
+        choice: summary.modelChoice,
+        ...(reasoning === undefined ? {} : { reasoning }),
+      }
+    }
+    if (summary?.model !== undefined && summary.modelProvider !== undefined) {
+      const loaded = loadConfigSafe()
+      const choice = tierForModel(loaded?.config.models, summary.modelProvider, summary.model, loaded?.config.defaultTier)
+      const reasoning = member?.model !== undefined
+        && member.model.choice === choice
+        && member.model.provider === summary.modelProvider
+        && member.model.model === summary.model
+        ? member.model.reasoning
+        : undefined
+      return { choice, ...(reasoning === undefined ? {} : { reasoning }) }
+    }
+    if (member?.model !== undefined) {
+      return {
+        choice: member.model.choice,
+        ...(member.model.reasoning === undefined ? {} : { reasoning: member.model.reasoning }),
+      }
+    }
+    return undefined
+  }
+
+  function resolveScheduleModel(
+    model: ModelSwitchRequest | undefined,
+    environment?: Readonly<Record<string, string>>,
+  ):
+    | { readonly ok: true; readonly selection: AgentModelConfig }
+    | { readonly ok: false; readonly reason: string; readonly emptyProviders: boolean } {
+    let emptyProviders = true
+    try {
+      const loaded = loadConfig({ magic: ctx.options.magic })
+      emptyProviders = Object.keys(loaded.config.providers).length === 0
+      const normalizedRequest = model === undefined
+        ? undefined
+        : {
+            choice: model.choice ?? effectiveDefaultTier(loaded.config.defaultTier, loaded.config.models),
+            ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
+          }
+      const selection = resolveManagedModelSync({
+        magic: ctx.options.magic,
+        environment: environment ?? ctx.workerEnvironment?.() ?? {},
+        ...(normalizedRequest === undefined ? {} : { model: normalizedRequest }),
+        requireApiKey: false,
+      })
+      return { ok: true, selection }
+    } catch (error) {
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : String(error),
+        emptyProviders,
+      }
+    }
+  }
+
   function defaultLaunchRun(request: ScheduleLaunchRequest): ScheduleLaunchOutcome {
     const inputCmd = {
       type: 'input.submit' as const,
@@ -673,6 +851,10 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         explicit: false,
         cwd: request.schedule.workspace,
         explicitWorkspace: request.schedule.workspace,
+        // 仅在需要覆盖思考等级时透传 reasoning，不带 choice 避免覆盖全局 defaultTier（档位/模型已由 setSessionModel 落账）。
+        ...(request.resolvedModel?.reasoning === undefined
+          ? {}
+          : { switch: { reasoning: request.resolvedModel.reasoning } }),
       })
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -700,6 +882,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     store.createSession(sessionId, at, 'schedule')
     store.anchorSessionWorkspace(sessionId, [schedule.workspace])
     store.setSessionTitle(sessionId, schedule.title, at)
+
+    const resolvedModelOutcome = resolveScheduleModel(schedule.model)
+    const resolvedModel = resolvedModelOutcome.ok ? resolvedModelOutcome.selection : undefined
+    if (resolvedModel !== undefined) {
+      store.setSessionModel(sessionId, resolvedModel.model, resolvedModel.provider, resolvedModel.choice)
+    }
+
     const run = store.schedules.recordRunStart({
       id: runId,
       scheduleId: schedule.id,
@@ -707,6 +896,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       scheduledFor: item.scheduledFor,
       startedAt: at,
       inboxStatus: 'unread',
+      ...(resolvedModel === undefined
+        ? {}
+        : {
+            modelChoice: resolvedModel.choice,
+            modelProvider: resolvedModel.provider,
+            modelName: resolvedModel.model,
+          }),
     })
     const active: ActiveScheduleRun = {
       scheduleId: schedule.id,
@@ -723,6 +919,11 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     runningBySchedule.set(schedule.id, active)
     runningBySession.set(sessionId, active)
 
+    if (!resolvedModelOutcome.ok && !resolvedModelOutcome.emptyProviders) {
+      commitRunSettlement(active, 'failed', null, resolvedModelOutcome.reason)
+      return
+    }
+
     const launch = options.launchRun ?? defaultLaunchRun
     let outcome: ScheduleLaunchOutcome
     try {
@@ -732,6 +933,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         promptText: buildScheduledPrompt(schedule),
         workspaceKey: item.workspaceKey,
         manual: item.manual,
+        ...(resolvedModel === undefined ? {} : { resolvedModel }),
         onInputRef: (ref) => { active.inputRef = ref },
       })
     } catch (error) {
@@ -927,7 +1129,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
   }
 
   function create(
-    input: { readonly title: string; readonly workspace: string; readonly prompt: string; readonly trigger: ScheduleTrigger },
+    input: {
+      readonly title: string
+      readonly workspace: string
+      readonly prompt: string
+      readonly trigger: ScheduleTrigger
+      readonly model?: ModelSwitchRequest
+    },
     requestId?: string,
   ): ScheduleRecord {
     const title = input.title.trim()
@@ -941,12 +1149,26 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (input.trigger.kind === 'once' && nextRunAt === null) {
       throw new Error('单次定时任务的触发时间必须晚于当前时间')
     }
+    let normalizedModel: ModelSwitchRequest | null = null
+    if (input.model !== undefined) {
+      const sanitized = validateModelSwitchInput(input.model)
+      const loaded = loadConfigSafe()
+      normalizedModel = {
+        choice: sanitized.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+        ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
+      }
+      const validated = resolveScheduleModel(normalizedModel)
+      if (!validated.ok && !validated.emptyProviders) {
+        throw new Error(validated.reason)
+      }
+    }
     const created = store.schedules.create({
       id: crypto.randomUUID(),
       title,
       workspace,
       prompt,
       trigger: input.trigger,
+      model: normalizedModel,
       status: 'active',
       nextRunAt,
       now: at,
@@ -963,6 +1185,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       readonly workspace?: string
       readonly prompt?: string
       readonly trigger?: ScheduleTrigger
+      readonly model?: ModelSwitchRequest
     },
     requestId?: string,
   ): ScheduleRecord | undefined {
@@ -987,12 +1210,26 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         nextRunAt = null
       }
     }
+    let normalizedModel: ModelSwitchRequest | undefined
+    if (input.model !== undefined) {
+      const sanitized = validateModelSwitchInput(input.model)
+      const loaded = loadConfigSafe()
+      normalizedModel = {
+        choice: sanitized.choice ?? existing.model?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+        ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
+      }
+      const validated = resolveScheduleModel(normalizedModel)
+      if (!validated.ok && !validated.emptyProviders) {
+        throw new Error(validated.reason)
+      }
+    }
     const updated = store.schedules.update({
       id: input.id,
       ...(title === undefined ? {} : { title }),
       ...(workspace === undefined ? {} : { workspace }),
       ...(prompt === undefined ? {} : { prompt }),
       ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
+      ...(normalizedModel === undefined ? {} : { model: normalizedModel }),
       ...(nextRunAt === undefined ? {} : { nextRunAt }),
       now: at,
     })
@@ -1163,6 +1400,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (request.action !== 'create' && existing === undefined) {
       return { ok: false, reason: `未找到定时任务：${request.id}` }
     }
+    let effectiveRequest: ScheduleMutationPayload = request
+    let modelNote: ConfirmModelNote | undefined
     if (request.action === 'create') {
       if (request.title.trim() === '') return { ok: false, reason: '定时任务标题不能为空' }
       if (request.prompt.trim() === '') return { ok: false, reason: '定时任务内容不能为空' }
@@ -1176,6 +1415,38 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       } catch (error) {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }
+      const callerModel = resolveCallerModel(executor)
+      let effectiveModel: ModelSwitchRequest
+      let origin: 'inherited' | 'explicit' | 'default'
+      if (request.model === undefined) {
+        if (callerModel !== undefined) {
+          effectiveModel = callerModel
+          origin = 'inherited'
+        } else {
+          const loaded = loadConfigSafe()
+          effectiveModel = { choice: effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models) }
+          origin = 'default'
+        }
+      } else {
+        let sanitized: ModelSwitchRequest
+        try {
+          sanitized = validateModelSwitchInput(request.model)
+        } catch (error) {
+          return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+        }
+        const loaded = loadConfigSafe()
+        effectiveModel = {
+          choice: sanitized.choice ?? callerModel?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+          ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
+        }
+        origin = 'explicit'
+      }
+      const validated = resolveScheduleModel(effectiveModel, ctx.environmentFor?.(session)?.env)
+      if (!validated.ok && !validated.emptyProviders) {
+        return { ok: false, reason: validated.reason }
+      }
+      effectiveRequest = { ...request, model: effectiveModel }
+      modelNote = { model: effectiveModel, origin }
     } else if (request.action === 'update') {
       if (request.title !== undefined && request.title.trim() === '') return { ok: false, reason: '定时任务标题不能为空' }
       if (request.prompt !== undefined && request.prompt.trim() === '') return { ok: false, reason: '定时任务内容不能为空' }
@@ -1190,6 +1461,28 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       } catch (error) {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }
+      if (request.model !== undefined) {
+        let sanitized: ModelSwitchRequest
+        try {
+          sanitized = validateModelSwitchInput(request.model)
+        } catch (error) {
+          return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+        }
+        const callerModel = resolveCallerModel(executor)
+        const loaded = loadConfigSafe()
+        const effectiveModel: ModelSwitchRequest = {
+          choice: sanitized.choice ?? existing?.model?.choice ?? callerModel?.choice ?? effectiveDefaultTier(loaded?.config.defaultTier, loaded?.config.models),
+          ...(sanitized.reasoning === undefined ? {} : { reasoning: sanitized.reasoning }),
+        }
+        const validated = resolveScheduleModel(effectiveModel, ctx.environmentFor?.(session)?.env)
+        if (!validated.ok && !validated.emptyProviders) {
+          return { ok: false, reason: validated.reason }
+        }
+        effectiveRequest = { ...request, model: effectiveModel }
+        modelNote = { model: effectiveModel, origin: 'explicit' }
+      } else {
+        modelNote = { model: existing?.model, origin: 'unchanged' }
+      }
     } else if (request.action === 'resume' && existing !== undefined) {
       try {
         if (existing.trigger.kind === 'once' && computeNextRunAt(existing.trigger, now()) === null) {
@@ -1203,7 +1496,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     const requestId = crypto.randomUUID()
     let question: ChoiceInputQuestion
     try {
-      question = buildConfirmationQuestion(requestId, session, request, existing, now())
+      question = buildConfirmationQuestion(requestId, session, effectiveRequest, existing, now(), modelNote)
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) }
     }
@@ -1226,7 +1519,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
           return
         }
         try {
-          settle(applyMutation(request))
+          settle(applyMutation(effectiveRequest))
         } catch (error) {
           settle({ ok: false, reason: error instanceof Error ? error.message : String(error) })
         }

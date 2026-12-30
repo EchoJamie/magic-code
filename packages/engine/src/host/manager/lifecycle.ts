@@ -55,14 +55,55 @@ export function installLifecycle(ctx: ManagerContext): void {
     },
   })
 
-  hooks.onKernelEvent(['model.call.start'], {
+  hooks.onKernelEvent(['model.call.start', 'model.switched'], {
     id: 'manager.session-model',
     tier: 'builtin',
     order: -200,
     run({ input: { executor, event } }) {
-      if (executor.readonlyWake || event.kind !== 'model.call.start') return
+      if (executor.readonlyWake) return
+      if (event.kind === 'model.switched') {
+        if (
+          event.data.ok &&
+          event.data.choice !== undefined &&
+          event.data.provider !== undefined &&
+          event.data.model !== undefined &&
+          event.data.protocol !== undefined &&
+          event.data.endpoint !== undefined
+        ) {
+          executor.run.model = {
+            choice: event.data.choice,
+            provider: event.data.provider,
+            model: event.data.model,
+            protocol: event.data.protocol,
+            endpoint: event.data.endpoint,
+            ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }),
+          }
+        }
+        return
+      }
+      if (event.kind !== 'model.call.start') return
       // 会话模型落账：resume 后管理者的 model.list 自答据此报会话真实模型，而非配置级档位。
       store.setSessionModel(event.session, event.data.model, event.data.provider, event.data.choice)
+      if (
+        event.data.choice !== undefined &&
+        event.data.provider !== undefined &&
+        event.data.protocol !== undefined &&
+        event.data.endpoint !== undefined
+      ) {
+        const previous = executor.run.model
+        const same = previous !== undefined
+          && previous.choice === event.data.choice
+          && previous.provider === event.data.provider
+          && previous.model === event.data.model
+        executor.run.model = {
+          choice: event.data.choice,
+          provider: event.data.provider,
+          model: event.data.model,
+          protocol: event.data.protocol,
+          endpoint: event.data.endpoint,
+          ...(same && previous.reasoning !== undefined ? { reasoning: previous.reasoning } : {}),
+        }
+      }
     },
   })
 
@@ -398,6 +439,7 @@ export function installLifecycle(ctx: ManagerContext): void {
           }
         }
         executor.run.workspace = message.workspace
+        if (message.model !== undefined) executor.run.model = message.model
         executor.run.everConnected = true
         executor.run.connected = true
         refresh(executor.run, now())

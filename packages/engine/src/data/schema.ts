@@ -17,7 +17,7 @@
  * - `runs` / `run_journal`：执行状态（含阻塞三列）与恢复索引；
  * - `goal_state` / `goal_verdicts`：`/goal` 外部监工状态与判决轨迹；
  * - `collab_members` / `board_messages` / `board_tasks`：协作名册、消息板与任务板；
- * - `schedules` / `schedule_runs`：定时任务定义、运行历史与收件箱隔离状态。
+ * - `schedules` / `schedule_runs`：定时任务定义（含可选模型配置）、运行历史（含 `final_entry_id` 与实际模型审计列）与收件箱隔离状态。
  */
 import type { Database } from 'bun:sqlite'
 
@@ -308,13 +308,14 @@ CREATE TABLE IF NOT EXISTS ${BOARD_TASKS_TABLE} (
   PRIMARY KEY (collab_id, id)
 );
 
--- 定时任务与收件箱（schema v12）：调度定义独立于会话，运行记录与隔离会话 1:1 绑定。
+-- 定时任务与收件箱：调度定义独立于会话，运行记录与隔离会话 1:1 绑定。
 CREATE TABLE IF NOT EXISTS ${SCHEDULES_TABLE} (
   id                   TEXT    PRIMARY KEY,
   title                TEXT    NOT NULL,
   workspace            TEXT    NOT NULL,
   prompt               TEXT    NOT NULL,
   trigger_json         TEXT    NOT NULL,
+  model_json           TEXT,
   status               TEXT    NOT NULL CHECK (status IN ('active', 'paused', 'completed', 'faulted')),
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   next_run_at          INTEGER,
@@ -339,7 +340,10 @@ CREATE TABLE IF NOT EXISTS ${SCHEDULE_RUNS_TABLE} (
   error          TEXT,
   inbox_status   TEXT    NOT NULL DEFAULT 'unread' CHECK (inbox_status IN ('unread', 'archived', 'promoted')),
   promoted_at    INTEGER,
-  final_entry_id INTEGER
+  final_entry_id INTEGER,
+  model_choice   TEXT,
+  model_provider TEXT,
+  model_name     TEXT
 );
 CREATE INDEX IF NOT EXISTS schedule_runs_by_inbox_started ON ${SCHEDULE_RUNS_TABLE} (inbox_status, started_at DESC);
 CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule_started ON ${SCHEDULE_RUNS_TABLE} (schedule_id, started_at DESC);
@@ -510,16 +514,21 @@ function migrateV12toV13(db: Database): void {
 }
 
 function migrateV13toV14(db: Database): void {
-  const columns = new Set(
-    db.query<{ name: string }, []>('PRAGMA table_info(inputs)').all().map(row => row.name),
+  const inputCols = new Set(
+    db.query<{ name: string }, []>(`PRAGMA table_info(${INPUTS_TABLE})`).all().map(row => row.name),
   )
-  if (!columns.has('failed_at')) {
+  if (!inputCols.has('failed_at')) {
     db.exec('ALTER TABLE inputs ADD COLUMN failed_at INTEGER')
   }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('14', SCHEMA_VERSION_KEY)
 }
 
-/** v14 → v15：sessions 新增持久 kind 列并原地回填；schedule_runs 补齐可空 final_entry_id。 */
+/**
+ * v14 → v15（单次幂等迁移）：
+ * 1. `sessions` 新增持久 `kind` 列并原地回填既有 worker、未晋升定时任务与历史孤儿 worker；
+ * 2. `schedules` 新增 `model_json` 可空列；
+ * 3. `schedule_runs` 新增 `final_entry_id` 与实际运行模型审计三列（`model_choice` / `model_provider` / `model_name`）。
+ */
 function migrateV14toV15(db: Database): void {
   const tables = new Set(
     db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
@@ -575,11 +584,22 @@ function migrateV14toV15(db: Database): void {
       `)
     }
   }
-  if (tables.has(SCHEDULE_RUNS_TABLE)) {
-    const columns = new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${SCHEDULE_RUNS_TABLE})`).all().map(row => row.name))
-    if (!columns.has('final_entry_id')) {
-      db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN final_entry_id INTEGER`)
+  if (tables.has(SCHEDULES_TABLE)) {
+    const scheduleCols = new Set(
+      db.query<{ name: string }, []>(`PRAGMA table_info(${SCHEDULES_TABLE})`).all().map(row => row.name),
+    )
+    if (!scheduleCols.has('model_json')) {
+      db.exec(`ALTER TABLE ${SCHEDULES_TABLE} ADD COLUMN model_json TEXT`)
     }
+  }
+  if (tables.has(SCHEDULE_RUNS_TABLE)) {
+    const runCols = new Set(
+      db.query<{ name: string }, []>(`PRAGMA table_info(${SCHEDULE_RUNS_TABLE})`).all().map(row => row.name),
+    )
+    if (!runCols.has('final_entry_id')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN final_entry_id INTEGER`)
+    if (!runCols.has('model_choice')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN model_choice TEXT`)
+    if (!runCols.has('model_provider')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN model_provider TEXT`)
+    if (!runCols.has('model_name')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN model_name TEXT`)
   }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
@@ -632,8 +652,8 @@ export function initSchema(db: Database, databasePath: string): void {
     assertColumns(db, COLLAB_MEMBERS_TABLE, ['collab_id', 'name', 'session_id', 'role', 'state', 'workspace_mode', 'worktree_path', 'model_json', 'readonly', 'task_id', 'read_seq', 'last_post_seq', 'last_error', 'updated_at'], databasePath)
     assertColumns(db, BOARD_MESSAGES_TABLE, ['collab_id', 'seq', 'sender', 'content', 'mentions_json', 'created_at'], databasePath)
     assertColumns(db, BOARD_TASKS_TABLE, ['id', 'collab_id', 'title', 'depends_on_json', 'owner', 'status', 'note', 'updated_at'], databasePath)
-    assertColumns(db, SCHEDULES_TABLE, ['id', 'title', 'workspace', 'prompt', 'trigger_json', 'status', 'consecutive_failures', 'next_run_at', 'last_run_at', 'last_run_outcome', 'last_run_summary', 'created_at', 'updated_at'], databasePath)
-    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at', 'final_entry_id'], databasePath)
+    assertColumns(db, SCHEDULES_TABLE, ['id', 'title', 'workspace', 'prompt', 'trigger_json', 'model_json', 'status', 'consecutive_failures', 'next_run_at', 'last_run_at', 'last_run_outcome', 'last_run_summary', 'created_at', 'updated_at'], databasePath)
+    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at', 'final_entry_id', 'model_choice', 'model_provider', 'model_name'], databasePath)
   }).immediate()
 }
 

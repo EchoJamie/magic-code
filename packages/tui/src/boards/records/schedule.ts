@@ -2,6 +2,8 @@
  * `/schedule` 双视图（收件箱 / 定时任务 / 单任务运行历史）的纯格式化与面板行构建器。
  */
 import type {
+  ModelChoice,
+  ModelSwitchRequest,
   ScheduleRecord,
   ScheduleRunOutcome,
   ScheduleRunRecord,
@@ -107,6 +109,27 @@ function scheduleTitleOf(schedules: readonly ScheduleRecord[], scheduleId: strin
   return schedules.find((one) => one.id === scheduleId)?.title ?? scheduleId
 }
 
+function formatTierLabel(choice: ModelChoice): string {
+  return choice[0]!.toUpperCase() + choice.slice(1)
+}
+
+function formatScheduleModel(model: ModelSwitchRequest | undefined): string {
+  if (model === undefined || model.choice === undefined) return '跟随默认档位'
+  const base = formatTierLabel(model.choice)
+  const r = model.reasoning
+  if (r === undefined || r.mode === 'default') return base
+  if (r.mode === 'off') return `${base} · off`
+  if (r.mode === 'level') return `${base} · ${sanitizeForDisplay(r.level)}`
+  return `${base} · budget:${r.budgetTokens}`
+}
+
+function formatRunModel(run: ScheduleRunRecord): string | undefined {
+  const tier = run.modelChoice === undefined ? undefined : formatTierLabel(run.modelChoice)
+  const name = run.modelName ? sanitizeForDisplay(run.modelName) : undefined
+  if (tier && name) return `${tier} · ${name}`
+  return tier ?? name
+}
+
 function runRowOf(
   run: ScheduleRunRecord,
   title: string,
@@ -124,9 +147,11 @@ function runRowOf(
     ...(shortSummary ? [shortSummary] : []),
   ]
   const safeTitle = sanitizeForDisplay(title)
+  const runModel = formatRunModel(run)
   const detailLines = [
     `${safeTitle} · ${outcome.label}${inboxTag ? ` · ${inboxTag}` : ''}`,
     `触发：${formatScheduleTime(run.scheduledFor)} · 开始：${formatScheduleTime(run.startedAt)}${run.endedAt !== null ? ` · 结束：${formatScheduleTime(run.endedAt)}` : ''}`,
+    ...(runModel === undefined ? [] : [`模型：${runModel}`]),
     ...(run.summary && run.summary !== run.error ? [`摘要：${sanitizeForDisplay(run.summary)}`] : []),
     ...(run.error ? [`错误：${sanitizeForDisplay(run.error)}`] : []),
   ]
@@ -196,6 +221,7 @@ export function buildScheduleListPicker(input: {
       `${sanitizeForDisplay(schedule.title)} · ${status.label}${schedule.consecutiveFailures > 0 ? ` · 连续失败 ${schedule.consecutiveFailures}` : ''}`,
       `工作区：${sanitizeForDisplay(schedule.workspace)}`,
       `规则：${cadence} · 下次触发：${nextRun}`,
+      `模型：${formatScheduleModel(schedule.model)}`,
       ...(schedule.lastRunAt !== null
         ? [`上次运行：${formatScheduleTime(schedule.lastRunAt)} · ${schedule.lastRunOutcome ?? '—'}${schedule.lastRunSummary ? ` · ${previewText(schedule.lastRunSummary, 96)}` : ''}`]
         : []),

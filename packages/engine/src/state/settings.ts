@@ -10,7 +10,7 @@ import { resolveWorkspaceFactory, type CodingOrInjection } from '../coding-defau
 import type { FetchLike, ModelInfoService } from '@magic/agent-core'
 import { createModelInfoService, resolveConnection, selectModel, vendorCatalog } from '@magic/agent-core'
 import { searchModelsDev as searchModelsDevCatalog } from '@magic/agent-core'
-import { loadConfig, parseConfig, webReferenceProblem, type LoadedConfig } from './index.ts'
+import { effectiveDefaultTier, loadConfig, parseConfig, webReferenceProblem, type LoadedConfig } from './index.ts'
 import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setPreferences } from './index.ts'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
@@ -63,7 +63,7 @@ export function createSettings(context: SettingsContext) {
     const configuration = {
       ...diagnosticsOf(config),
       providers, models: config.models ?? {}, web: config.web ?? {}, agentRoles: raw.agentRoles ?? {},
-      defaultTier: config.defaultTier ?? 'cantrip',
+      defaultTier: effectiveDefaultTier(config.defaultTier, config.models),
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
     }

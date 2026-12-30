@@ -898,4 +898,133 @@ describe('会话首条选模型、宿主重开、路由竞态与 v10→v11 迁�
       }
     }
   })
+
+  test('Swarm Worker 模型继承：主会话默认 spell，经 /model 或 companion.model.switch 切换后省略 model 的 spawn 实时继承，且显式/角色优先级正确', async () => {
+    let phase = 0
+    const f = await collaborationEngineRuntime('worker-model-inherit', (call) => {
+      const text = JSON.stringify(call.body['messages'])
+      if (text.includes('PHASE_1_INHERIT_ARCANE') && phase === 0) {
+        phase = 1
+        return { tool: 'agent', args: { action: 'spawn', name: 'w-arcane', brief: '继承主会话 arcane 模型' } }
+      }
+      if (text.includes('PHASE_2_ROLE_AND_EXPLICIT') && phase === 1) {
+        phase = 2
+        return {
+          tools: [
+            { tool: 'agent', args: { action: 'spawn', name: 'w-role', role: 'fast-reviewer', brief: '使用角色 cantrip 模型' } },
+            { tool: 'agent', args: { action: 'spawn', name: 'w-explicit', role: 'fast-reviewer', model: { choice: 'spell' }, brief: '显式覆盖为 spell 模型' } },
+          ],
+        }
+      }
+      if (text.includes('PHASE_3_COMPANION_SWITCH') && phase === 2) {
+        phase = 3
+        return { tool: 'agent', args: { action: 'spawn', name: 'w-after-companion', brief: '继承伴侣切模后的 cantrip 模型' } }
+      }
+      return { text: '已处理' }
+    }, { defaultTier: null })
+    const cleanups: CleanupStack = [f.close]
+    try {
+      // 在 config.json 补充一个带 role.model=cantrip 的角色
+      const cfgPath = join(f.magic.base, 'config.json')
+      const rawCfg = JSON.parse(await Bun.file(cfgPath).text()) as Record<string, unknown>
+      writeFileSync(cfgPath, JSON.stringify({
+        ...rawCfg,
+        agentRoles: {
+          'fast-reviewer': {
+            name: '快速审查',
+            instructions: '只读审查',
+            model: { choice: 'cantrip' },
+          },
+        },
+      }))
+
+      // 1. 未配 defaultTier → 主会话首轮默认落在统一兜底 spell (member-model)
+      f.client.send({ type: 'input.submit', text: '先确认开局默认档位' })
+      await f.wait('首轮在 spell 完成', () => f.requests('member-model').length === 1 && f.manager.runs().every(r => r.state === 'idle'))
+      const session = f.session()!
+
+      // 2. 通过 /model 切到 arcane (descendant-model) 后 spawn 省略 model → worker 继承 arcane
+      f.client.send({ type: 'model.switch', choice: 'arcane' })
+      await f.wait('切模事件', () => f.events.some(e => e.kind === 'model.switched' && e.data.ok && e.data.choice === 'arcane'))
+      f.client.send({ type: 'input.submit', text: 'PHASE_1_INHERIT_ARCANE' })
+      await f.wait('w-arcane 启动并完成', () =>
+        f.members().some(m => m.name === 'w-arcane')
+        && f.manager.runs().every(r => r.state === 'idle')
+        && f.requests('descendant-model').length >= 3,
+      )
+      expect(f.members().find(m => m.name === 'coordinator')?.model).toMatchObject({ choice: 'arcane', model: 'descendant-model' })
+      expect(f.members().find(m => m.name === 'w-arcane')?.model).toMatchObject({ choice: 'arcane', model: 'descendant-model' })
+
+      // 3. 角色模型 (cantrip) > 协调者活模型 (arcane)，显式 spawn.model (spell) > 角色模型 (cantrip)
+      f.client.send({ type: 'input.submit', text: 'PHASE_2_ROLE_AND_EXPLICIT' })
+      await f.wait('w-role 与 w-explicit 注册完成', () =>
+        f.members().some(m => m.name === 'w-role')
+        && f.members().some(m => m.name === 'w-explicit')
+        && f.manager.runs().every(r => r.state === 'idle'),
+      )
+      expect(f.members().find(m => m.name === 'w-role')?.model).toMatchObject({ choice: 'cantrip', model: 'entry-model' })
+      expect(f.members().find(m => m.name === 'w-explicit')?.model).toMatchObject({ choice: 'spell', model: 'member-model' })
+
+      // 4. 通过 companion.model.switch 切主会话到 cantrip 后 spawn 省略 model → worker 继承最新 cantrip
+      const observer = await connectRawObserver(cleanups, f.manager, f.dataDir)
+      observer.send({ t: 'companion.model.switch', request: 'sw-cantrip', session, model: { choice: 'cantrip' } })
+      const switched = await waitUntil(() => observer.received.find(m => m.t === 'companion.result' && m.request === 'sw-cantrip'), '伴侣切模完成')
+      expect(switched).not.toHaveProperty('error')
+
+      f.client.send({ type: 'input.submit', text: 'PHASE_3_COMPANION_SWITCH' })
+      await f.wait('w-after-companion 注册并空闲', () =>
+        f.members().some(m => m.name === 'w-after-companion')
+        && f.manager.runs().every(r => r.state === 'idle'),
+      )
+      expect(f.members().find(m => m.name === 'coordinator')?.model).toMatchObject({ choice: 'cantrip', model: 'entry-model' })
+      expect(f.members().find(m => m.name === 'w-after-companion')?.model).toMatchObject({ choice: 'cantrip', model: 'entry-model' })
+
+      // 5. 修改 config.json 的 cantrip 映射后，companion.model.switch 仅调 reasoning 保持运行中会话原锁定模型不漂移
+      const updatedCfg = JSON.parse(await Bun.file(cfgPath).text()) as { models: Record<string, unknown> }
+      writeFileSync(cfgPath, JSON.stringify({
+        ...updatedCfg,
+        models: { ...updatedCfg.models, cantrip: { provider: 'controlled', model: 'changed-model' } },
+      }))
+      observer.send({ t: 'companion.model.switch', request: 'sw-reason-only', session, model: { reasoning: { mode: 'off' } } })
+      const switchedReason = await waitUntil(
+        () => observer.received.find(m => m.t === 'companion.result' && m.request === 'sw-reason-only'),
+        '伴侣仅切思考完成',
+      )
+      expect(switchedReason).not.toHaveProperty('error')
+      expect(f.members().find(m => m.name === 'coordinator')?.model).toMatchObject({
+        choice: 'cantrip',
+        model: 'entry-model',
+        reasoning: { mode: 'off' },
+      })
+      expect(f.errors).toEqual([])
+    } finally {
+      await runCleanups(cleanups)
+    }
+  }, 25_000)
+
+  test('未用预热件遇到首条 input.submit 携带不可用 model 时让位并 fail-closed，绝不静默跑在默认模型上', async () => {
+    const f = await collaborationEngineRuntime('prewarm-invalid-model', () => ({ text: 'SHOULD_NOT_RUN' }), {
+      defaultTier: null,
+    })
+    try {
+      // 等待客户端连上后的空白预热执行者就绪，再从配置中移除 arcane 映射
+      await f.wait('预热执行者就绪', () => f.manager.executors().some(e => e.session === null))
+      const cfgPath = join(f.magic.base, 'config.json')
+      const rawCfg = JSON.parse(await Bun.file(cfgPath).text()) as { models: Record<string, unknown> }
+      delete rawCfg.models['default']
+      delete rawCfg.models['arcane']
+      writeFileSync(cfgPath, JSON.stringify(rawCfg))
+
+      f.client.send({ type: 'input.submit', text: '应当因 arcane 未配置而失败', model: { choice: 'arcane' } })
+      await f.wait('新执行者 fail-closed 退出', () =>
+        f.manager.runs().some(r => r.reason?.includes('Arcane 尚未配置') === true)
+        || f.lines.some(line => line.includes('Arcane 尚未配置')),
+      )
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(f.calls).toEqual([])
+      expect(f.manager.runs().some(r => r.reason?.includes('Arcane 尚未配置') === true) || f.lines.some(line => line.includes('Arcane 尚未配置'))).toBe(true)
+    } finally {
+      await f.close()
+    }
+  }, 20_000)
 })

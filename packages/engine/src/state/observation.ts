@@ -40,7 +40,7 @@ import {
 import type { RecordsStore } from '../data/index.ts'
 import { resolveModelChoice } from './agent-models.ts'
 import { cacheAccessFor } from './cache-access.ts'
-import { ConfigError, loadConfig, type LoadedConfig } from './index.ts'
+import { ConfigError, effectiveDefaultTier, loadConfig, type LoadedConfig } from './index.ts'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
 
@@ -115,7 +115,7 @@ export function tierForModel(models: MagicConfig['models'], provider: string, mo
   return (['cantrip', 'spell', 'arcane'] as const).find(tier => {
     const ref = models?.[tier]
     return ref?.provider === provider && ref.model === model
-  }) ?? defaultTier ?? 'cantrip'
+  }) ?? effectiveDefaultTier(defaultTier, models)
 }
 
 export function modelCatalog(reader: ModelCatalogReader, configuredModels?: NonNullable<MagicConfig['models']>): EventDataOf['model.catalog'] {
