@@ -18,6 +18,7 @@ import {
 import { LogRowView, rowLines } from '../src/components/log.ts'
 import { ThemeProvider } from '../src/theme/context.tsx'
 import { MAGIC_WORDMARK, SYMBOLS } from '../src/theme/tokens.ts'
+import { clip, inkWidth } from '../src/ui/composer/TextEditor.tsx'
 import { DiffView } from '../src/ui/content/DiffView.tsx'
 import { MarkdownView } from '../src/ui/content/MarkdownView.tsx'
 import { MermaidView } from '../src/ui/content/MermaidView.tsx'
@@ -245,6 +246,34 @@ describe('wrap / truncate / expandTabs / wrapStyled 在 CJK 模糊标点下的�
       expect(displayWidth(cut)).toBeLessThanOrEqual(width)
       expect(stringWidth(cut)).toBeLessThanOrEqual(width)
       expect(cjkTerminalWidth(cut)).toBeLessThanOrEqual(width)
+    }
+  })
+
+  test('TextEditor.clip 与 truncate 同源：压缩空白并按双宽省略号截断，任意宽度下不超预算', () => {
+    expect(clip('abcdef', 5)).toBe('abc…')
+    expect(displayWidth(clip('abcdef', 5))).toBeLessThanOrEqual(5)
+    expect(inkWidth(clip('abcdef', 5))).toBeLessThanOrEqual(5)
+
+    expect(clip('ab', 1)).toBe('a')
+    expect(displayWidth(clip('ab', 1))).toBeLessThanOrEqual(1)
+    expect(clip('中文', 1)).toBe('')
+    expect(clip('hello\n\tworld   foo bar', 10)).toBe('hello wo…')
+    expect(displayWidth(clip('hello\n\tworld   foo bar', 10))).toBeLessThanOrEqual(10)
+
+    const samples = [
+      'abcdef',
+      'hello world foo bar',
+      '中文\n\t“标题”——状态\t说明……',
+      '👩‍💻 “检查” — 进度…',
+    ]
+    for (const sample of samples) {
+      for (let width = 0; width <= 30; width += 1) {
+        const cut = clip(sample, width)
+        expect(displayWidth(cut)).toBeLessThanOrEqual(width)
+        expect(inkWidth(cut)).toBeLessThanOrEqual(width)
+        expect(stringWidth(cut)).toBeLessThanOrEqual(width)
+        expect(cjkTerminalWidth(cut)).toBeLessThanOrEqual(width)
+      }
     }
   })
 

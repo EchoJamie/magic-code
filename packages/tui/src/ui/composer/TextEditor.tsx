@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
-import { displayWidth, expandTabs, wrap } from '../../components/lines.ts'
+import { displayWidth, expandTabs, truncate, wrap } from '../../components/lines.ts'
 import type { DraftRef } from '../../components/inline.ts'
 import { Badge } from '../primitives/Badge.tsx'
 
@@ -48,23 +48,11 @@ export function inkWidth(text: string): number {
 }
 
 /**
- * Truncate text to `width` using the shared `displayWidth` ruler.
+ * Collapse whitespace to single spaces and truncate to `width` using the shared
+ * `displayWidth` / `truncate` ruler (reserving `charWidth('…')` columns).
  */
 export function clip(text: string, width: number): string {
-  if (width <= 0) return ''
-  const flat = text.replace(/\s+/g, ' ')
-  if (widthOf(flat) <= width) return flat
-
-  let kept = ''
-  let used = 0
-  for (const piece of GRAPHEMES.segment(flat)) {
-    const size = widthOf(piece.segment)
-    if (used + size > width - 1) break
-    kept += piece.segment
-    used += size
-  }
-
-  return `${kept}…`
+  return truncate(text.replace(/\s+/g, ' '), width)
 }
 
 type ComposerRow = {
