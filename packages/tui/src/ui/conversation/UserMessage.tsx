@@ -1,6 +1,7 @@
 import { Box, Text } from 'ink'
 import type { UsedSkill } from '@magic/protocol'
-import { inkWidthBudget, wrap } from '../../components/lines.ts'
+import { wrapColumn } from '../../components/column-wrap.ts'
+import { inkWidthBudget } from '../../components/lines.ts'
 import type { UserImage } from '../../view.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
@@ -21,11 +22,14 @@ export type UserMessageProps = {
 export function UserMessage({ text, columns, images, skills }: UserMessageProps) {
   const theme = useTheme()
   const safeColumns = useEffectiveWidth(columns)
-  const trimmed = text.replace(/^\n+|\n+$/g, '')
+  const trimmed = text.replace(/\r\n/g, '\n').replace(/\r/g, '').replace(/^\n+|\n+$/g, '')
   if (trimmed === '' && (images === undefined || images.length === 0)) return null
 
   const contentWidth = Math.max(1, safeColumns - 4)
-  const visualLines = wrap(trimmed, contentWidth)
+  const visualLines: string[] = []
+  for (const rawLine of trimmed.split('\n')) {
+    for (const part of wrapColumn(rawLine.normalize(), contentWidth)) visualLines.push(part)
+  }
 
   return (
     <Box flexDirection="column">

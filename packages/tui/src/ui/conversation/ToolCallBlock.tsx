@@ -1,8 +1,9 @@
 import { Box, Text } from 'ink'
-import { charWidth, displayWidth, truncate, wrap } from '../../components/lines.ts'
+import { charWidth, displayWidth, truncate } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import { looksLikeDiff } from '../../boards/conversation/diff.ts'
+import { wrapColumn } from '../../components/column-wrap.ts'
 import { quietRowHidden, type LogRow } from '../../view.ts'
 import { durationLabel, nonEmptyOutputOf } from './helpers.ts'
 import { parseUnifiedDiff } from '@magic/content'
@@ -197,7 +198,7 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
           {expanded && outputLines.length > 0 ? (
             <Box flexDirection="column" paddingLeft={5}>
               {outputLines.flatMap((line, idx) =>
-                wrap(line, expandedOutputWidth).map((part, partIdx) => (
+                wrapColumn(line, expandedOutputWidth).map((part, partIdx) => (
                   <Text key={`${idx}:${partIdx}`} color={theme.text.secondary}>
                     {part === '' ? ' ' : part}
                   </Text>

@@ -33,6 +33,7 @@ import { MARKS } from '../boards/conversation/marks.ts'
 import { breathColor, breathOf } from '../motion.ts'
 import type { LogRow } from '../view.ts'
 import { INTERRUPTED_TEXT, nonEmptyLines, quietRowHidden, textOfLines } from '../view.ts'
+import { wrapColumn } from './column-wrap.ts'
 import {
   PALETTE,
   charWidth,
@@ -885,9 +886,7 @@ function rowBody(
     case 'output':
       return row.lines
         .filter((line) => line.trim() !== '')
-        .flatMap((line, at) =>
-          wrapSegments([seg(line, PALETTE.dim)], columns, { key: `r:o:${at}`, hang: '' }),
-        )
+        .flatMap((line, at) => prefixLine('', line, PALETTE.dim, `r:o:${at}`, columns))
 
     case 'receipt': {
       // **回执不带记号**（2026-10-01 用户拆的混用）——靠**缩进一级 ＋ 弱色**与助手正文分开
@@ -935,7 +934,7 @@ function toolLines(
 ): readonly LogLine[] {
   const running = row.state === 'running'
   const args = argTextOf(row)
-  const body = resultBody(row, expanded)
+  const body = resultBody(row, expanded, columns)
 
   /**
    * **头一行**：`▸ ● 工具名(关键参数)`——**身份记号 ＋ 状态位 ＋ 名字**。
@@ -974,7 +973,7 @@ function toolLines(
     // 且当时没有钟。见行上 `elapsedMs` 的注。）
     const clock = liveClock(row, now)
 
-    return clock === null ? [...head, ...body] : [...head, ...prefixLine(INDENT, clock, PALETTE.faint, 'r:run'), ...body]
+    return clock === null ? [...head, ...body] : [...head, ...prefixLine(INDENT, clock, PALETTE.faint, 'r:run', columns), ...body]
   }
 
   const rawVerdict = verdictOf(row, expanded)
@@ -1288,10 +1287,14 @@ const FALLBACK_ARG_KEYS = 2
  * - 别的工具：**展开才出**（折叠时只留标题与状态行——密度那条：老工具调用折一行）；
  * - 输出本身是 diff（`@@` 块头）⇒ 逐行着色，其余照旧 dim。
  */
-function resultBody(row: Extract<LogRow, { kind: 'tool' }>, expanded: boolean): readonly LogLine[] {
+function resultBody(
+  row: Extract<LogRow, { kind: 'tool' }>,
+  expanded: boolean,
+  columns: number,
+): readonly LogLine[] {
   const derived = editDiffOf(row)
   if (derived !== null) {
-    return diffLines(derived, expanded ? Number.POSITIVE_INFINITY : DIFF_PREVIEW)
+    return diffLines(derived, expanded ? Number.POSITIVE_INFINITY : DIFF_PREVIEW, columns)
   }
 
   if (!expanded) return []
@@ -1300,8 +1303,8 @@ function resultBody(row: Extract<LogRow, { kind: 'tool' }>, expanded: boolean): 
   if (lines.length === 0) return []
 
   return looksLikeDiff(lines)
-    ? diffLines(diffRowsOf(lines), Number.POSITIVE_INFINITY)
-    : lines.flatMap((line, at) => prefixLine(RESULT_INDENT, line, PALETTE.dim, `r:out:${at}`))
+    ? diffLines(diffRowsOf(lines), Number.POSITIVE_INFINITY, columns)
+    : lines.flatMap((line, at) => prefixLine(RESULT_INDENT, line, PALETTE.dim, `r:out:${at}`, columns))
 }
 
 /**
@@ -1322,28 +1325,18 @@ function editDiffOf(row: Extract<LogRow, { kind: 'tool' }>): readonly DiffRow[] 
   return rows.length === 0 ? null : rows
 }
 
-/** 一段 diff → 显示行（缩进 4；`+` 绿 · `−` 红 · 上下文 dim · 块头与结构行最弱）。 */
-function diffLines(rows: readonly DiffRow[], budget: number): readonly LogLine[] {
+/** 一段 diff → 显示行（缩进 4，按视口宽度列折行；`+` 绿 · `−` 红 · 上下文 dim · 块头与结构行最弱）。 */
+function diffLines(rows: readonly DiffRow[], budget: number, columns: number): readonly LogLine[] {
   const kept = rows.slice(0, budget)
   const rest = rows.length - kept.length
 
   const out = kept.flatMap((row, at) =>
-    prefixLine(`${INDENT}${INDENT}`, row.text, DIFF_COLOR[row.kind], `r:d:${at}`),
+    prefixLine(RESULT_INDENT, row.text, DIFF_COLOR[row.kind], `r:d:${at}`, columns),
   )
 
-  /**
-   * 折住的那截**如实报行数**（不编、也不装作画全了）——后面跟着的是「去哪儿看」。
-   *
-   * ⚠️ **这句话 2026-10-01 之前是跑不了的**：原先印的是「（`ctrl+o` 展开）」，
-   * 而**就地展开对定局的行根本做不到**——画过的行进 `<Static>`、写一次就不再重绘，
-   * 按下去等于没按（就是 `AGENTS.md` 那句「指一个跑不了的入口，比不指更坏」）。
-   * 现在印的是「（`ctrl+o` 看全文）」：`ctrl+o` 开的是**查看那一屏**（`src/transcript.ts`），
-   * 那一屏上**不折**——`rowLines` 按展开态画，这一段 diff 的每一行都在那儿。
-   * **按了真有反应**，定没定局都一样（定局的行在那屏上照旧看得见）。
-   */
   return rest === 0
     ? out
-    : [...out, ...prefixLine(`${INDENT}${INDENT}`, `… 还有 ${rest} 行（ctrl+o 看全文）`, PALETTE.faint, 'r:dfold')]
+    : [...out, ...prefixLine(RESULT_INDENT, `… 还有 ${rest} 行（ctrl+o 看全文）`, PALETTE.faint, 'r:dfold', columns)]
 }
 
 /** diff 各档的色（原型 · 裁决卡的 diff 就是这个分法：`-` 红 · `+` 绿）。 */
@@ -1567,9 +1560,25 @@ function firstLine(segments: readonly Segment[], head: string): readonly Segment
   return out
 }
 
-/** 缩进 ＋ 单色一行。 */
-function prefixLine(indent: string, text: string, color: string, key: string): readonly LogLine[] {
-  return [{ key, segments: [seg(`${indent}${text}`, color)] }]
+/** 缩进 ＋ 单色行按视口宽度列折行（保留悬挂缩进与 ANSI 样式，避免 Ink 词界折行）。 */
+function prefixLine(
+  indent: string,
+  text: string,
+  color: string,
+  key: string,
+  columns: number,
+): readonly LogLine[] {
+  const indentWidth = displayWidth(indent)
+  const budget = Math.max(1, columns - indentWidth)
+  const wrapped = wrapColumn(text, budget, budget, indentWidth)
+
+  return wrapped.map((line, at) => ({
+    key: `${key}:${at}`,
+    segments:
+      indent !== '' && line.includes('\u001b')
+        ? [seg(indent, color), seg(line, color)]
+        : [seg(`${indent}${line}`, color)],
+  }))
 }
 
 /**

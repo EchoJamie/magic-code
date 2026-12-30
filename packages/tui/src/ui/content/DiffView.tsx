@@ -1,5 +1,6 @@
 import { Box, Text } from 'ink'
-import { inkWidthBudget, wrap, wrapStyled } from '../../components/lines.ts'
+import { wrapColumn, wrapSpansColumn } from '../../components/column-wrap.ts'
+import { inkWidthBudget } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { computeReplacementDiff, parseUnifiedDiff, type DiffLine, type DiffModel } from '@magic/content'
 
@@ -91,28 +92,24 @@ function DiffRowView({
   const theme = useTheme()
 
   if (line.kind === 'hunk') {
-    const wrapped = rowWidth === undefined ? [line.text] : wrap(line.text, rowWidth)
-    return wrapped.length === 1 ? (
-      <Text color={theme.accent.ref}>{wrapped[0] === '' ? ' ' : wrapped[0]}</Text>
-    ) : (
-      <Box flexDirection="column">
+    const wrapped = rowWidth === undefined ? [line.text] : wrapColumn(line.text, rowWidth)
+    return (
+      <>
         {wrapped.map((part, idx) => (
           <Text key={idx} color={theme.accent.ref}>{part === '' ? ' ' : part}</Text>
         ))}
-      </Box>
+      </>
     )
   }
 
   if (line.kind === 'meta') {
-    const wrapped = rowWidth === undefined ? [line.text] : wrap(line.text, rowWidth)
-    return wrapped.length === 1 ? (
-      <Text color={theme.text.subtle}>{wrapped[0] === '' ? ' ' : wrapped[0]}</Text>
-    ) : (
-      <Box flexDirection="column">
+    const wrapped = rowWidth === undefined ? [line.text] : wrapColumn(line.text, rowWidth)
+    return (
+      <>
         {wrapped.map((part, idx) => (
           <Text key={idx} color={theme.text.subtle}>{part === '' ? ' ' : part}</Text>
         ))}
-      </Box>
+      </>
     )
   }
 
@@ -138,56 +135,50 @@ function DiffRowView({
       ? theme.semantic.danger
       : theme.text.subtle
   const textColor = line.kind === 'context' ? theme.text.muted : theme.text.primary
-
-  const prefixWidth = (lineNoWidth > 0 ? lineNoWidth + 1 : 0) + 2
-  const styledPieces = line.spans.map((span) => ({ text: span.text, style: span.emphasized }))
-  const wrappedLines = rowWidth === undefined
-    ? [styledPieces]
-    : wrapStyled(styledPieces, Math.max(1, rowWidth - prefixWidth))
-  const contPrefix = ' '.repeat(prefixWidth)
-
-  const renderVisualLine = (pieces: readonly { readonly text: string; readonly style: boolean }[], idx: number) => {
-    const visualWidth = rowWidth === undefined
-      ? undefined
-      : inkWidthBudget(rowWidth, ...pieces.map((piece) => piece.text))
-    return (
-      // `width` 按 `inkWidthBudget` 扣减 CJK 模糊标点增量：深浅色满行背景不挤破 CJK 终端边界。
-      <Box key={idx} flexDirection="row" backgroundColor={rowBg} width={visualWidth} flexShrink={0}>
-        {idx === 0 ? (
-          <>
-            {lineNoWidth > 0 ? (
-              <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
-            ) : null}
-            <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
-          </>
-        ) : (
-          <Text color={theme.text.subtle} backgroundColor={rowBg}>{contPrefix}</Text>
-        )}
-        <Text backgroundColor={rowBg}>
-          {pieces.length === 0
-            ? ' '
-            : pieces.map((piece, pIdx) => (
-                <Text
-                  key={pIdx}
-                  color={textColor}
-                  backgroundColor={piece.style ? (strongBg ?? rowBg) : rowBg}
-                  bold={piece.style && !theme.colorEnabled}
-                >
-                  {piece.text}
-                </Text>
-              ))}
-        </Text>
-      </Box>
-    )
-  }
-
-  if (wrappedLines.length === 1) {
-    return renderVisualLine(wrappedLines[0]!, 0)
-  }
+  const gutterWidth = (lineNoWidth > 0 ? lineNoWidth + 1 : 0) + 2
+  const spanRows = rowWidth === undefined
+    ? [line.spans]
+    : wrapSpansColumn(line.spans, Math.max(1, rowWidth - gutterWidth), 0)
+  const continuationGutter = ' '.repeat(gutterWidth)
 
   return (
-    <Box flexDirection="column">
-      {wrappedLines.map(renderVisualLine)}
-    </Box>
+    <>
+      {spanRows.map((spans, rowIdx) => {
+        const visualWidth = rowWidth === undefined
+          ? undefined
+          : inkWidthBudget(rowWidth, ...spans.map((span) => span.text))
+        return (
+          // `width` 按 `inkWidthBudget` 扣减 CJK 模糊标点增量：深浅色满行背景不挤破 CJK 终端边界。
+          <Box key={rowIdx} flexDirection="row" backgroundColor={rowBg} width={visualWidth} flexShrink={0}>
+            <Box flexShrink={0} backgroundColor={rowBg}>
+              {rowIdx === 0 ? (
+                <>
+                  {lineNoWidth > 0 ? (
+                    <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
+                  ) : null}
+                  <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
+                </>
+              ) : (
+                <Text color={theme.text.subtle} backgroundColor={rowBg}>{continuationGutter}</Text>
+              )}
+            </Box>
+            <Text backgroundColor={rowBg}>
+              {spans.length === 0
+                ? ' '
+                : spans.map((span, idx) => (
+                    <Text
+                      key={idx}
+                      color={textColor}
+                      backgroundColor={span.emphasized ? (strongBg ?? rowBg) : rowBg}
+                      bold={span.emphasized && !theme.colorEnabled}
+                    >
+                      {span.text}
+                    </Text>
+                  ))}
+            </Text>
+          </Box>
+        )
+      })}
+    </>
   )
 }
