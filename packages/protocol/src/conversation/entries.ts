@@ -452,8 +452,16 @@ export type EntryRange = {
   readonly to?: RecordId
 }
 
+/** 会话来源/类型：用户主会话 · 协作子成员 · 未晋升定时任务隔离会话。 */
+export type SessionKind = 'user' | 'worker' | 'schedule'
+
 /** 会话列表查询过滤条件。 */
-export type SessionQuery = { readonly archived?: boolean; readonly ids?: readonly string[]; readonly workspace?: readonly string[] }
+export type SessionQuery = {
+  readonly archived?: boolean
+  readonly ids?: readonly string[]
+  readonly workspace?: readonly string[]
+  readonly kinds?: readonly SessionKind[]
+}
 
 /** 会话摘要——会话目录与跨端投影使用的只读元数据（含标题、工作区归属、归档与最近动态）。 */
 export type SessionSummary = {

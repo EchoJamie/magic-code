@@ -165,11 +165,11 @@ export function installProjection(ctx: ManagerContext): () => void {
   })
 
   async function localNativeWorks(): Promise<readonly NativeWork[]> {
-    const metadata = await store.listSessions({ archived: false })
+    const metadata = await store.listSessions({ archived: false, kinds: ['user', 'worker'] })
     const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
     const scheduled = new Map(store.schedules.running().filter(run => hiddenScheduleSessions.has(run.sessionId)).map(run => [run.sessionId, run]))
     for (const id of scheduled.keys()) hiddenScheduleSessions.delete(id)
-    const allGroups = captureCollaborationNative(store.collaboration, metadata.filter(s => !hiddenScheduleSessions.has(s.id)).map(session => session.id))
+    const allGroups = captureCollaborationNative(store.collaboration, metadata.map(session => session.id))
     for (const notice of store.attention.list()) ctx.reconcileNotice(notice.session)
     const runs = rows()
     const pendingQuestions = pendingQuestionsByRoot()
@@ -223,13 +223,14 @@ export function installProjection(ctx: ManagerContext): () => void {
   }
 
   async function sessionStates(query: NativeSessionsQuery) {
-    const metadata = await store.listSessions({ archived: query.archived ?? false, ...(query.ids === undefined ? {} : { ids: query.ids }), ...(query.workspace === undefined ? {} : { workspace: query.workspace }) })
-    // 未晋升的定时任务隔离会话不混入 `/resume` 等目录枚举；按显式 ids 精确查询时仍可读取。
-    const hiddenScheduleSessions = query.ids === undefined
-      ? new Set(store.schedules.unpromotedScheduleSessionIds())
-      : undefined
+    // 默认目录仅列出用户主会话（排除 worker 与未晋升定时任务）；按显式 ids 精确查询时保持直达。
+    const metadata = await store.listSessions({
+      archived: query.archived ?? false,
+      ...(query.ids === undefined ? { kinds: ['user'] as const } : { ids: query.ids }),
+      ...(query.workspace === undefined ? {} : { workspace: query.workspace }),
+    })
     const roots = metadata
-      .filter(session => workRoot(session.id) === session.id && !(hiddenScheduleSessions?.has(session.id) ?? false))
+      .filter(session => workRoot(session.id) === session.id)
       .map(session => session.id)
     const catalog = await readSessionCatalog(store, undefined, { ids: roots })
     const runs = rows()

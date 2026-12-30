@@ -245,19 +245,19 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
 
   // —— 事件（命令面的答复）——
 
-  /** 报当前会话状态——目录 ＋ 活跃位（有事时附一句说明）。 */
-  async function announce(attempt: Attempt): Promise<void> {
+  /** 报当前会话状态——目录 ＋ 活跃位（无活跃会话时以空会话瞬时信封回报，不隐式开壳）。 */
+  async function announce(attempt?: Attempt): Promise<void> {
     const sessions = await catalog()
-
-    const session = current()
-
-    deps.sink.emit(
-      session.stamper.stamp('session.state', {
-        active: session.session,
-        sessions,
-        ...(attempt.note === undefined ? {} : { note: attempt.note }),
-      }),
-    )
+    const data = {
+      active: active?.session ?? '',
+      sessions,
+      ...(attempt?.note === undefined ? {} : { note: attempt.note }),
+    }
+    if (active === undefined) {
+      deps.sink.emit({ id: 0, session: '', turn: null, at: deps.now(), kind: 'session.state', data })
+      return
+    }
+    deps.sink.emit(active.stamper.stamp('session.state', data))
   }
 
   /**
@@ -282,9 +282,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
 
   async function run(command: SessionCommand): Promise<void> {
     if (command.type === 'session.list') {
-      // 目录要盖章（事件必带会话）——空手敲 `/resume` 也照答：那一下开一张空壳，
-      // 于是「有哪些会话可选」问得出来（列表本身只列落过账的，见 `catalog`）
-      await announce({ session: current().session })
+      await announce()
       return
     }
     if (command.type === 'session.new') {
@@ -468,12 +466,13 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
     },
 
     handle(command: SessionCommand): Promise<void> {
-      // 兜底——异常不吞：发 `error`（内核自身异常，产生方就近），否则命令石沉大海
+      // 兜底——异常不吞：无活跃会话时发空会话瞬时错误信封，绝不为报错隐式新建会话。
       return run(command).catch((error: unknown) => {
-        // `current()`：跑到这儿说明命令**已经被受理过**（`run` 里多半已开张），
-        // 拿当下这条的铸造器盖章；真没有就开一张——异常得说出来，不能因为没会话就沉掉
+        const message = `会话面异常：${messageOf(error)}`
         deps.sink.emit(
-          current().stamper.stamp('error', { message: `会话面异常：${messageOf(error)}` }),
+          active !== undefined
+            ? active.stamper.stamp('error', { message })
+            : { id: 0, session: '', turn: null, at: deps.now(), kind: 'error', data: { message } },
         )
       })
     },

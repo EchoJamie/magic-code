@@ -66,6 +66,7 @@ type SessionRow = {
   readonly archived: number
   readonly model: string | null
   readonly model_provider: string | null
+  readonly kind?: string
 }
 
 type TurnRow = {
@@ -724,7 +725,7 @@ export function runInsightsOverview(options: InsightsOverviewOptions): string {
   const { db } = opened
   try {
     const sessions = db.query<SessionRow, []>(
-      `SELECT s.id, s.at, s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived, s.model, s.model_provider
+      `SELECT s.id, s.at, s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived, s.model, s.model_provider, s.kind
          FROM ${SESSIONS_TABLE} s
          LEFT JOIN ${COLLAB_MEMBERS_TABLE} member ON member.session_id = s.id
          LEFT JOIN ${SESSIONS_TABLE} root ON root.id = member.collab_id`,
@@ -773,7 +774,7 @@ export function runInsightsOverview(options: InsightsOverviewOptions): string {
     const matched: OverviewItem[] = []
     for (const session of sessions) {
       const workerRow = workerBySession.get(session.id)
-      if (workerRow !== undefined) continue
+      if (workerRow !== undefined || session.kind === 'worker') continue
       const cached = sessionDataCache.get(session.id)!
       if (cached.filter.isMeta || metaCollabIds.has(session.id)) continue
       if (cached.filter.realUserEntries.length === 0) continue

@@ -566,6 +566,53 @@ describe('懒建立——首条消息才开张', () => {
     expect(sink.events).toEqual([]) // 一个事件都没发
   })
 
+  test('无活跃会话时 session.list 与异常兜底均发空会话瞬时信封，绝不调用 open 隐式开壳', async () => {
+    const sink = makeFauxSink()
+    const opened: SessionId[] = []
+    const host = createConversationService({
+      open: (session) => {
+        opened.push(session)
+        return makeInstance(session)
+      },
+      records: makeLedger([{ id: B, at: T0, first: '已有工作' }]).records,
+      setTitle: () => undefined,
+      sink,
+      now: () => T0,
+    })
+
+    await host.handle({ type: 'session.list' })
+    expect(opened).toEqual([])
+    expect(host.active()).toBeUndefined()
+    const state = sink.byKind('session.state').at(-1)
+    expect(state?.session).toBe('')
+    expect(state?.id).toBe(0)
+    expect(state?.data.active).toBe('')
+    expect(state?.data.sessions.map(one => one.id)).toEqual([B])
+
+    const failingSink = makeFauxSink()
+    const failingOpened: SessionId[] = []
+    const failingRecords: RecordsService = Object.create(makeLedger([]).records, {
+      listSessions: { value: async () => { throw new Error('disk unavailable') } },
+    })
+    const failingHost = createConversationService({
+      open: (session) => {
+        failingOpened.push(session)
+        return makeInstance(session)
+      },
+      records: failingRecords,
+      setTitle: () => undefined,
+      sink: failingSink,
+      now: () => T0,
+    })
+    await failingHost.handle({ type: 'session.list' })
+    expect(failingOpened).toEqual([])
+    expect(failingHost.active()).toBeUndefined()
+    const err = failingSink.byKind('error').at(-1)
+    expect(err?.session).toBe('')
+    expect(err?.id).toBe(0)
+    expect(err?.data.message).toContain('disk unavailable')
+  })
+
   test('重建面**照 id 装载**——空手也开得出来（「以会话为入口」的那条路）', async () => {
     const sink = makeFauxSink()
     const host = createConversationService({

@@ -9,11 +9,11 @@
  *   由 `initSchema` 原地 `ALTER` 补齐、用户数据原样保留；「备份移走」只留给无法安全补齐的旧库。
  *   不识别的版本直接拒绝，不猜、不双读。
  *
- * 当前主要表结构（`schema_version = 14`）：
- * - `sessions` / `turns` / `steps` / `entries` / `events`：会话、轮次、步骤、条目与事件日志；
+ * 当前主要表结构（`schema_version = 15`）：
+ * - `sessions` / `turns` / `steps` / `entries` / `events`：会话（含持久 `kind` 归属）、轮次、步骤、条目与事件日志；
  * - `projects` / `worktrees`：项目级与 worktree 状态及占用仲裁；
  * - `inputs` / `attention_items` / `attention_deliveries`：待提交输入队列、未读提醒与投递记录；
- * - `records_meta`：`schema_version = 14`、`next_id`；
+ * - `records_meta`：`schema_version = 15`、`next_id`；
  * - `runs` / `run_journal`：执行状态（含阻塞三列）与恢复索引；
  * - `goal_state` / `goal_verdicts`：`/goal` 外部监工状态与判决轨迹；
  * - `collab_members` / `board_messages` / `board_tasks`：协作名册、消息板与任务板；
@@ -21,7 +21,7 @@
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '14'
+export const SCHEMA_VERSION = '15'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS ${SESSIONS_TABLE} (
   model           TEXT,
   model_provider  TEXT,
   plan            TEXT,
-  model_choice    TEXT
+  model_choice    TEXT,
+  kind            TEXT    NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'worker', 'schedule'))
 );
 
 CREATE TABLE IF NOT EXISTS ${PROJECTS_TABLE} (
@@ -498,20 +499,89 @@ function migrateV11toV12(db: Database): void {
 }
 
 function migrateV12toV13(db: Database): void {
-  db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN model_choice TEXT`)
+  const columns = new Set(
+    db.query<{ name: string }, []>(`PRAGMA table_info(${SESSIONS_TABLE})`).all().map(row => row.name),
+  )
+  if (!columns.has('model_choice')) {
+    db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN model_choice TEXT`)
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('13', SCHEMA_VERSION_KEY)
 }
 
 function migrateV13toV14(db: Database): void {
-  db.exec('ALTER TABLE inputs ADD COLUMN failed_at INTEGER')
-  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
+  const columns = new Set(
+    db.query<{ name: string }, []>('PRAGMA table_info(inputs)').all().map(row => row.name),
+  )
+  if (!columns.has('failed_at')) {
+    db.exec('ALTER TABLE inputs ADD COLUMN failed_at INTEGER')
+  }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('14', SCHEMA_VERSION_KEY)
+}
+
+/** v14 → v15：sessions 新增持久 kind 列并原地回填既有 worker、未晋升定时任务与历史孤儿 worker。 */
+function migrateV14toV15(db: Database): void {
+  const tables = new Set(
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
+  )
+  if (tables.has(SESSIONS_TABLE)) {
+    const columns = new Set(
+      db.query<{ name: string }, []>(`PRAGMA table_info(${SESSIONS_TABLE})`).all().map(row => row.name),
+    )
+    if (!columns.has('kind')) {
+      db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN kind TEXT NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'worker', 'schedule'))`)
+    }
+    if (tables.has(COLLAB_MEMBERS_TABLE)) {
+      db.exec(`
+        UPDATE ${SESSIONS_TABLE}
+           SET kind = 'worker'
+         WHERE id IN (SELECT session_id FROM ${COLLAB_MEMBERS_TABLE} WHERE name != 'coordinator')
+      `)
+    }
+    if (tables.has(SCHEDULE_RUNS_TABLE)) {
+      db.exec(`
+        UPDATE ${SESSIONS_TABLE}
+           SET kind = 'schedule'
+         WHERE id IN (SELECT session_id FROM ${SCHEDULE_RUNS_TABLE} WHERE inbox_status != 'promoted')
+      `)
+    }
+    if (tables.has(ENTRIES_TABLE)) {
+      // 历史 v11 退役旧协作表后残留的未登记 worker 会话：无标题、无真实用户条目（排除 notice/handoff），且至少有一条 agent-message。
+      const unregisteredGuard = tables.has(COLLAB_MEMBERS_TABLE)
+        ? `AND NOT EXISTS (SELECT 1 FROM ${COLLAB_MEMBERS_TABLE} cm WHERE cm.session_id = ${SESSIONS_TABLE}.id)`
+        : ''
+      const notScheduleGuard = tables.has(SCHEDULE_RUNS_TABLE)
+        ? `AND NOT EXISTS (SELECT 1 FROM ${SCHEDULE_RUNS_TABLE} sr WHERE sr.session_id = ${SESSIONS_TABLE}.id)`
+        : ''
+      db.exec(`
+        UPDATE ${SESSIONS_TABLE}
+           SET kind = 'worker'
+         WHERE kind = 'user'
+           AND title IS NULL
+           ${unregisteredGuard}
+           ${notScheduleGuard}
+           AND EXISTS (
+             SELECT 1 FROM ${ENTRIES_TABLE} e
+              WHERE e.session = ${SESSIONS_TABLE}.id
+                AND e.kind = 'agent-message'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM ${ENTRIES_TABLE} e
+              WHERE e.session = ${SESSIONS_TABLE}.id
+                AND e.kind = 'user'
+                AND COALESCE(CASE WHEN e.payload IS NOT NULL AND json_valid(e.payload) THEN json_extract(e.payload, '$.notice') END, 0) != 1
+                AND COALESCE(CASE WHEN e.payload IS NOT NULL AND json_valid(e.payload) THEN json_extract(e.payload, '$.handoff') END, 0) != 1
+           )
+      `)
+    }
+  }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('15', SCHEMA_VERSION_KEY)
 }
 
 // 引导和直接开库共用迁移顺序，能原地升级的版本不走备份重建。
 const migrations = [
   ['3', migrateV3toV4], ['4', migrateV4toV5], ['5', migrateV5toV6], ['6', migrateV6toV7],
   ['7', migrateV7toV8], ['8', migrateV8toV9], ['9', migrateV9toV10], ['10', migrateV10toV11],
-  ['11', migrateV11toV12], ['12', migrateV12toV13], ['13', migrateV13toV14],
+  ['11', migrateV11toV12], ['12', migrateV12toV13], ['13', migrateV13toV14], ['14', migrateV14toV15],
 ] as const
 
 export function migrationIndex(version: string | undefined): number {
@@ -536,13 +606,13 @@ export function initSchema(db: Database, databasePath: string): void {
     if (meta?.value !== SCHEMA_VERSION) {
       const start = migrationIndex(meta?.value)
       if (start === -1) {
-        throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v13 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+        throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v14 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
       }
       for (const [, migrate] of migrations.slice(start)) migrate(db)
     }
     // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)
-    assertColumns(db, SESSIONS_TABLE, ['id', 'at', 'title', 'workspace', 'archived', 'active_worktree', 'model', 'model_provider', 'plan', 'model_choice'], databasePath)
+    assertColumns(db, SESSIONS_TABLE, ['id', 'at', 'title', 'workspace', 'archived', 'active_worktree', 'model', 'model_provider', 'plan', 'model_choice', 'kind'], databasePath)
     assertColumns(db, GOAL_TABLE, ['session', 'text', 'set_at', 'status', 'elapsed_ms', 'active_since'], databasePath)
     assertColumns(db, PROJECTS_TABLE, ['id', 'primary_root', 'name', 'created_at', 'updated_at'], databasePath)
     assertColumns(db, WORKTREES_TABLE, ['id', 'project_id', 'repo_common_dir', 'repo_name', 'alias', 'path', 'branch', 'managed', 'owner_work_root', 'state', 'created_at', 'updated_at'], databasePath)

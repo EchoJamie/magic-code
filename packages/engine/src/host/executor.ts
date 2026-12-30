@@ -172,7 +172,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     if (options.session !== null) {
       const records = options.records
       {
-        const session = (await records.listSessions()).find((one) => one.id === options.session)
+        const session = records.readSessionSummary(options.session)
         if (session === undefined) throw new Error('会话已不可达')
         if (records.isSessionArchived(options.session)) throw new Error('会话已归档，请先明确恢复')
         if (session.workspace !== undefined && session.workspace.length > 0) {

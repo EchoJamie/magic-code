@@ -474,6 +474,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           INSERT INTO goal_state (session, text, set_at) VALUES ('${SESSION}', '完成端到端重构', ${T0});
           ALTER TABLE sessions DROP COLUMN plan;
           ALTER TABLE sessions DROP COLUMN model_choice;
+          ALTER TABLE sessions DROP COLUMN kind;
           ALTER TABLE inputs DROP COLUMN failed_at;
           UPDATE records_meta SET value = '9' WHERE key = 'schema_version';
         `)
@@ -482,7 +483,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('14')
+        expect(SCHEMA_VERSION).toBe('15')
         expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
         const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
         migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
@@ -562,6 +563,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           INSERT INTO entries (id, session, turn_id, kind, content_kind, content_text, payload, at, source)
           VALUES (999, '${SESSION}', ${turnId}, 'agent-message', 'text', '', '{"messageId":1,"collaborationId":"c1","senderId":"a1"}', ${T0 + 5}, 'worker-old');
           ALTER TABLE sessions DROP COLUMN model_choice;
+          ALTER TABLE sessions DROP COLUMN kind;
           ALTER TABLE inputs DROP COLUMN failed_at;
           UPDATE records_meta SET value = '10' WHERE key = 'schema_version';
         `)
@@ -598,7 +600,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
     } finally { removeDataDir(dir) }
   })
 
-  test.each(['11', '12', '13'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
+  test.each(['11', '12', '13', '14'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -614,8 +616,9 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       const previous = new Database(databasePathOf(dir))
       try {
         if (version === '11') previous.exec('DROP TABLE schedule_runs; DROP TABLE schedules;')
-        if (version !== '13') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
-        previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
+        if (version === '11' || version === '12') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
+        if (version !== '14') previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
+        previous.exec('ALTER TABLE sessions DROP COLUMN kind')
         previous.query("UPDATE records_meta SET value = ? WHERE key = 'schema_version'").run(version)
       } finally { previous.close() }
 
@@ -656,6 +659,148 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           ).toBe(true)
         } finally { db.close() }
       } finally { migrated.close() }
+    } finally { removeDataDir(dir) }
+  })
+
+  test('v14 库原地迁移至 v15：新增 sessions.kind 并精准回填活跃 worker、未晋升定时任务与历史孤儿 worker，不误伤普通用户会话', async () => {
+    const dir = tempDataDir()
+    const backupRoot = join(dir, '..', `${dir.split('/').at(-1)!}-backup`)
+    try {
+      const seeded = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      seeded.close()
+
+      const v14 = new Database(databasePathOf(dir))
+      try {
+        v14.exec(`
+          ALTER TABLE sessions DROP COLUMN kind;
+          UPDATE records_meta SET value = '14' WHERE key = 'schema_version';
+
+          -- 1. 活跃协作主会话（coordinator）与已登记 worker
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-coord', ${T0 + 10}, '协作主会话', '${JSON.stringify(ROOTS)}');
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-active-worker', ${T0 + 11}, '已有标题的成员', '${JSON.stringify(ROOTS)}');
+          INSERT INTO collab_members (collab_id, name, session_id, state, workspace_mode, readonly, read_seq, last_post_seq, updated_at)
+          VALUES ('s-coord', 'coordinator', 's-coord', 'waiting', 'inherit', 0, 0, 0, ${T0 + 10}),
+                 ('s-coord', 'scout', 's-active-worker', 'waiting', 'inherit', 1, 0, 0, ${T0 + 11});
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at)
+          VALUES (1, 's-coord', 'user', 'text', '请排查问题', NULL, ${T0 + 10}),
+                 (2, 's-active-worker', 'user', 'text', '用户临时补充', NULL, ${T0 + 11});
+
+          -- 2. 定时任务：未晋升（unread / archived）与已晋升（promoted）
+          INSERT INTO schedules (id, title, workspace, prompt, trigger_json, status, consecutive_failures, created_at, updated_at)
+          VALUES ('sched-1', '晨检', '/work/alpha', '检查构建', '{"kind":"interval","everyMs":60000}', 'active', 0, ${T0}, ${T0});
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-sched-unread', ${T0 + 20}, '晨检', '${JSON.stringify(ROOTS)}');
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-sched-archived', ${T0 + 21}, '晨检', '${JSON.stringify(ROOTS)}');
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-sched-promoted', ${T0 + 22}, '晨检', '${JSON.stringify(ROOTS)}');
+          INSERT INTO schedule_runs (id, schedule_id, session_id, scheduled_for, started_at, outcome, inbox_status, promoted_at)
+          VALUES ('run-unread', 'sched-1', 's-sched-unread', ${T0 + 20}, ${T0 + 20}, 'succeeded', 'unread', NULL),
+                 ('run-archived', 'sched-1', 's-sched-archived', ${T0 + 21}, ${T0 + 21}, 'succeeded', 'archived', NULL),
+                 ('run-promoted', 'sched-1', 's-sched-promoted', ${T0 + 22}, ${T0 + 22}, 'succeeded', 'promoted', ${T0 + 25});
+
+          -- 3. 历史 v11 孤儿 worker（未登记在 collab_members、title IS NULL、无真实非通知用户条目、至少一条 agent-message）
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-orphan-pure', ${T0 + 30}, NULL, '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at, source)
+          VALUES (10, 's-orphan-pure', 'agent-message', 'text', '', '{"messageId":1,"collaborationId":"old-c","senderId":"coord"}', ${T0 + 30}, 'old-coord'),
+                 (11, 's-orphan-pure', 'assistant', 'text', '已完成子任务', NULL, ${T0 + 31}, NULL);
+
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-orphan-notice', ${T0 + 32}, NULL, '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at, source)
+          VALUES (12, 's-orphan-notice', 'agent-message', 'text', '', '{"collabId":"old-c2","seq":1,"sender":"coordinator"}', ${T0 + 32}, 'old-coord'),
+                 (13, 's-orphan-notice', 'user', 'text', '后台命令完成', '{"notice":true}', ${T0 + 33}, NULL);
+
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-orphan-handoff', ${T0 + 34}, NULL, '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at, source)
+          VALUES (14, 's-orphan-handoff', 'agent-message', 'text', '', '{"collabId":"old-c3","seq":1,"sender":"coordinator"}', ${T0 + 34}, 'old-coord'),
+                 (15, 's-orphan-handoff', 'user', 'text', '压缩交接摘要', '{"handoff":true}', ${T0 + 35}, NULL);
+
+          -- 4. 各类普通用户会话（迁移后必须全部保持 kind = 'user'）
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-user-titled', ${T0 + 40}, '正常命名会话', '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at)
+          VALUES (20, 's-user-titled', 'user', 'text', '你好', NULL, ${T0 + 40});
+
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-user-untitled', ${T0 + 41}, NULL, '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at)
+          VALUES (21, 's-user-untitled', 'user', 'text', '未命名但真实的提问', NULL, ${T0 + 41});
+
+          -- 历史协作主会话（无标题且曾收到过 agent-message，但有真实用户条目，绝不能误判为 worker）
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-user-untitled-with-agent-msg', ${T0 + 42}, NULL, '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at, source)
+          VALUES (22, 's-user-untitled-with-agent-msg', 'user', 'text', '帮我并行检查', '{"refs":[]}', ${T0 + 42}, NULL),
+                 (23, 's-user-untitled-with-agent-msg', 'agent-message', 'text', '', '{"messageId":2,"collaborationId":"old-c","senderId":"w1"}', ${T0 + 43}, 's-orphan-pure');
+
+          -- 显式命名过的会话即使只有 agent-message 也不误改
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-user-named-agent-msg', ${T0 + 44}, '人工命名', '${JSON.stringify(ROOTS)}');
+          INSERT INTO entries (id, session, kind, content_kind, content_text, payload, at, source)
+          VALUES (24, 's-user-named-agent-msg', 'agent-message', 'text', '', '{"messageId":3,"collaborationId":"old-c","senderId":"w1"}', ${T0 + 44}, 's-orphan-pure');
+
+          -- 无标题且无 agent-message 的空会话保持 user
+          INSERT INTO sessions (id, at, title, workspace) VALUES ('s-user-untitled-empty', ${T0 + 45}, NULL, '${JSON.stringify(ROOTS)}');
+        `)
+      } finally { v14.close() }
+
+      prepareRecordsDir(dir)
+      expect(existsSync(backupRoot)).toBe(false)
+
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        expect(SCHEMA_VERSION).toBe('15')
+        const raw = new Database(databasePathOf(dir), { readonly: true })
+        try {
+          expect(raw.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe('15')
+          const kindById = new Map(
+            raw.query<{ id: string; kind: string }, []>('SELECT id, kind FROM sessions').all().map(r => [r.id, r.kind]),
+          )
+          expect(kindById.get('s-coord')).toBe('user')
+          expect(kindById.get('s-active-worker')).toBe('worker')
+          expect(kindById.get('s-sched-unread')).toBe('schedule')
+          expect(kindById.get('s-sched-archived')).toBe('schedule')
+          expect(kindById.get('s-sched-promoted')).toBe('user')
+          expect(kindById.get('s-orphan-pure')).toBe('worker')
+          expect(kindById.get('s-orphan-notice')).toBe('worker')
+          expect(kindById.get('s-orphan-handoff')).toBe('worker')
+          expect(kindById.get('s-user-titled')).toBe('user')
+          expect(kindById.get('s-user-untitled')).toBe('user')
+          expect(kindById.get('s-user-untitled-with-agent-msg')).toBe('user')
+          expect(kindById.get('s-user-named-agent-msg')).toBe('user')
+          expect(kindById.get('s-user-untitled-empty')).toBe('user')
+        } finally { raw.close() }
+
+        expect((await migrated.listSessions({ kinds: ['user'] })).map(s => s.id).sort()).toEqual([
+          's-coord',
+          's-sched-promoted',
+          's-user-named-agent-msg',
+          's-user-titled',
+          's-user-untitled',
+          's-user-untitled-empty',
+          's-user-untitled-with-agent-msg',
+        ])
+        expect((await migrated.listSessions({ kinds: ['worker'] })).map(s => s.id).sort()).toEqual([
+          's-active-worker',
+          's-orphan-handoff',
+          's-orphan-notice',
+          's-orphan-pure',
+        ])
+        expect((await migrated.listSessions({ kinds: ['schedule'] })).map(s => s.id).sort()).toEqual([
+          's-sched-archived',
+          's-sched-unread',
+        ])
+        // 按显式 ids 查询不受默认 kind 限制，仍可直达 worker 与 schedule。
+        expect((await migrated.listSessions({ ids: ['s-active-worker', 's-sched-unread'] })).map(s => s.id).sort()).toEqual([
+          's-active-worker',
+          's-sched-unread',
+        ])
+        // 原条目与协作数据完整无损。
+        expect((await Array.fromAsync(migrated.readEntries('s-user-untitled'))).map(e => textOf(e))).toEqual(['未命名但真实的提问'])
+        expect(migrated.collaboration.getMember('s-coord', 'scout')?.sessionId).toBe('s-active-worker')
+      } finally { migrated.close() }
+
+      // 重复引导与重开保持幂等。
+      prepareRecordsDir(dir)
+      const reopened = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        expect(reopened.sessionKind('s-orphan-pure')).toBe('worker')
+        expect(reopened.sessionKind('s-sched-unread')).toBe('schedule')
+        expect(reopened.sessionKind('s-user-untitled')).toBe('user')
+      } finally { reopened.close() }
     } finally { removeDataDir(dir) }
   })
 

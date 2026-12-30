@@ -356,8 +356,8 @@ export function assemble(options: AssembleOptions): Assembly {
 
   const chains = new Map<SessionId, AgentSession>()
   handleHubError = (error) => {
-    if (chain === undefined) throw error
-    sink.emit(chain.stamper.stamp('error', { message: `控制操作失败：${error instanceof Error ? error.message : String(error)}` }))
+    const message = `控制操作失败：${error instanceof Error ? error.message : String(error)}`
+    sink.emit(stampOrEphemeral('error', { message }))
   }
   let pendingWake = false
 
@@ -373,8 +373,6 @@ export function assemble(options: AssembleOptions): Assembly {
     chain: () => chain,
     recordsStore,
     collaborationChanged: options.collaborationChanged,
-    ensureSession: () => ensureSession(),
-    requireActiveStamper: () => requireActiveStamper(),
     modelGateway: options.modelGateway,
     startup,
     savedAgent,
@@ -560,16 +558,11 @@ export function assemble(options: AssembleOptions): Assembly {
     session: startup,
     open,
     records: {
-      listSessions: async query => {
-        const hiddenScheduleSessions = query?.ids === undefined
-          ? new Set(recordsStore.schedules.unpromotedScheduleSessionIds())
-          : undefined
-        return (await recordsStore.listSessions(query)).filter(row => {
-          if (hiddenScheduleSessions?.has(row.id)) return false
-          const member = recordsStore.collaboration.getMemberBySession(row.id)
-          return member === undefined || member.name === 'coordinator'
-        })
-      },
+      listSessions: async query =>
+        recordsStore.listSessions({
+          ...query,
+          ...(query?.ids === undefined && query?.kinds === undefined ? { kinds: ['user'] } : {}),
+        }),
       readEntries: recordsStore.readEntries,
       readEntriesBack: recordsStore.readEntriesBack,
       readEvents: session => recordsStore.serviceFor(session).readEvents(session),
@@ -582,10 +575,6 @@ export function assemble(options: AssembleOptions): Assembly {
   })
 
   const actions = createActions({ conversation, sink, now, coding })
-
-  const ensureSession = async (): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-  }
 
   const stampTransient = <K extends EventKind>(kind: K, data: EventDataOf[K]): KernelEvent =>
     ({
@@ -606,8 +595,6 @@ export function assemble(options: AssembleOptions): Assembly {
   }
 
   const identifyPath = async (path: string, external?: true): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-
     let image: EventDataOf['paths.identified']['image']
     try {
       const found = await materials.load([
@@ -630,7 +617,7 @@ export function assemble(options: AssembleOptions): Assembly {
     }
 
     sink.emit(
-      requireActiveStamper().stamp('paths.identified', {
+      stampTransient('paths.identified', {
         path,
         ...(image === undefined ? {} : { image }),
       }),
@@ -696,7 +683,6 @@ export function assemble(options: AssembleOptions): Assembly {
   }
 
   const listMcp = async (note?: string): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
     sink.emit(stampTransient('mcp.catalog', mcpCatalogOf(note)))
   }
 

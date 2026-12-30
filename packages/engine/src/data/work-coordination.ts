@@ -17,6 +17,7 @@ import {
   type ConsumeBoardResult,
   type RecordId,
   type SessionId,
+  type SessionKind,
 } from '@magic/protocol'
 import {
   isValidMemberSlug,
@@ -129,12 +130,13 @@ export function createCollaborationRecords(
   const all = <T>(sql: string, ...params: Param[]) => db.query<T, Param[]>(sql).all(...params)
   const tx = <T>(fn: () => T): T => db.transaction(fn).immediate()
 
-  const ensureSessionRow = (sessionId: SessionId, at: number): void => {
+  const ensureSessionRow = (sessionId: SessionId, at: number, kind: SessionKind = 'user'): void => {
     run(
-      `INSERT INTO ${SESSIONS_TABLE} (id, at, workspace) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+      `INSERT INTO ${SESSIONS_TABLE} (id, at, workspace, kind) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
       sessionId,
       at,
       workspaceJson,
+      kind,
     )
   }
 
@@ -179,7 +181,7 @@ export function createCollaborationRecords(
 
     ensureCoordinator(input) {
       return tx(() => {
-        ensureSessionRow(input.sessionId, input.at)
+        ensureSessionRow(input.sessionId, input.at, 'user')
         const existing = readMemberByName(input.collabId, 'coordinator')
         if (existing !== undefined) {
           if (input.model !== undefined) {
@@ -227,7 +229,8 @@ export function createCollaborationRecords(
             throw new Error(`任务「${input.taskId}」不存在，无法绑定给成员「${input.name}」`)
           }
         }
-        ensureSessionRow(input.sessionId, input.at)
+        ensureSessionRow(input.sessionId, input.at, 'worker')
+        run(`UPDATE ${SESSIONS_TABLE} SET kind = 'worker' WHERE id = ?`, input.sessionId)
         run(
           `INSERT INTO ${COLLAB_MEMBERS_TABLE}
             (collab_id, name, session_id, role, state, workspace_mode, worktree_path, model_json, readonly, task_id, read_seq, last_post_seq, last_error, updated_at)
@@ -466,7 +469,7 @@ export function createCollaborationRecords(
         if (!opts.includeUnmentioned && !hasMention) {
           return { messages: [], entryIds: [], hasMention: false }
         }
-        ensureSessionRow(sessionId, opts.at)
+        ensureSessionRow(sessionId, opts.at, member.name === 'coordinator' ? 'user' : 'worker')
         const insertEntry = db.query<never, Record<string, Param>>(
           `INSERT INTO ${ENTRIES_TABLE} (id, session, turn_id, kind, content_kind, content_text, content_blob, payload, at, source)
            VALUES ($id, $session, $turn, $kind, $contentKind, $contentText, $contentBlob, $payload, $at, $source)`,
@@ -488,7 +491,7 @@ export function createCollaborationRecords(
           if (existing !== null) continue
           const senderMember = readMemberByName(msg.collabId, msg.sender)
           const sourceSession = senderMember?.sessionId ?? msg.collabId
-          ensureSessionRow(sourceSession, msg.createdAt)
+          ensureSessionRow(sourceSession, msg.createdAt, senderMember !== undefined && senderMember.name !== 'coordinator' ? 'worker' : 'user')
           const id = ids.next()
           const payload: BoardDeliveryPayload = {
             collabId: msg.collabId,
