@@ -55,8 +55,7 @@ function setup() {
     settings,
     context,
     apply: async (action: SettingsAction) => {
-      const snap = await settings.read()
-      return settings.apply(action, action.type === 'prefs.set' ? (snap.preferencesStamp ?? null) : snap.stamp)
+      return settings.apply(action, configStamp(action.type === 'prefs.set' ? preferences : config))
     },
     raw: () => JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown>,
     rawPrefs: () => JSON.parse(readFileSync(preferences, 'utf8')) as Record<string, unknown>,
@@ -106,7 +105,10 @@ test('MCP 值只进不出，保留/替换/清除区分，浏览不执行命令',
   expect(JSON.stringify(await g.settings.read())).not.toContain('SENTINEL_ENV')
   await g.apply({ type: 'mcp.save', name: 'local', server: { command: '/SENTINEL_NEVER_RUN', args: ['d'] }, secrets: { OLD: null, NEW: 'SENTINEL_NEW' } })
   expect(loadConfig({ magic: g.context.magic }).config.mcp?.servers.local).toEqual({ command: '/SENTINEL_NEVER_RUN', args: ['d'], env: { PRIVATE: 'SENTINEL_ENV', NEW: 'SENTINEL_NEW' } })
-  await g.apply({ type: 'mcp.save', name: 'http', server: { url: 'http://127.0.0.1:1/mcp' }, secrets: { Authorization: 'SENTINEL_HEADER' } })
+  await g.apply({ type: 'mcp.save', name: 'local', server: { url: 'http://127.0.0.1:1/mcp' }, secrets: { Authorization: 'SENTINEL_HEADER' } })
+  expect(loadConfig({ magic: g.context.magic }).config.mcp?.servers.local).toEqual({
+    url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'SENTINEL_HEADER' },
+  })
   expect(JSON.stringify(await g.settings.read())).not.toContain('SENTINEL_HEADER')
   await g.apply({ type: 'mcp.remove', name: 'local' })
   expect(loadConfig({ magic: g.context.magic }).config.mcp?.servers.local).toBeUndefined()
@@ -124,18 +126,19 @@ test('语音输入偏好写进 experimental 段，关闭后整段移除', async 
 
 test('首次文件新建、同 mtime 内容外改、两入口旧快照与损坏 JSON 均拒绝覆盖', async () => {
   const g = setup()
-  const before = await g.settings.read()
+  const before = configStamp(g.preferences)
   await g.apply({ type: 'prefs.set', motionStyle: 'off' })
-  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'starburst' }, before.preferencesStamp ?? null)).rejects.toThrow('修改')
-  const snapshot = await g.settings.read()
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'starburst' }, before)).rejects.toThrow('修改')
+  const snapshot = configStamp(g.preferences)
   const time = statSync(g.preferences)
   writeFileSync(g.preferences, JSON.stringify({ motion: { style: 'dots' } }))
   utimesSync(g.preferences, time.atime, time.mtime)
   const external = readFileSync(g.preferences, 'utf8')
-  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, snapshot.preferencesStamp ?? null)).rejects.toThrow('修改')
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, snapshot)).rejects.toThrow('修改')
   expect(readFileSync(g.preferences, 'utf8')).toBe(external)
   writeFileSync(g.preferences, '{broken-prefs')
-  await expect(g.settings.read()).rejects.toThrow('合法 JSON')
+  expect(() => loadPreferences({ magic: g.context.magic })).toThrow('合法 JSON')
+  expect((await g.settings.read()).configuration).not.toHaveProperty('motion')
   const prefsStamp = configStamp(g.preferences)
   await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, prefsStamp)).rejects.toThrow()
   expect(readFileSync(g.preferences, 'utf8')).toBe('{broken-prefs')

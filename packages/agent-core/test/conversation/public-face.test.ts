@@ -23,6 +23,7 @@ describe('公开面', () => {
       'createConversationSession',
       'createMaterialReader',
       'createPlanReader',
+      'expandDisplayEntry',
       'materialTextOf',
       'materializeInputImages',
       'readSessionCatalog',

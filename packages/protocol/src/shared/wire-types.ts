@@ -3,7 +3,6 @@ import type {
   GoalCommand,
   ModelConfigureRequest,
   ModelSwitchRequest,
-  PrefsSetRequest,
   ProviderSaveRequest,
   SessionCommand,
   UserInput,
@@ -324,6 +323,7 @@ export type ToolCall = {
 }
 
 export type ToolResult = {
+  readonly editPatch?: string
   readonly ok: boolean
   readonly output: string
   readonly content: Content
@@ -473,7 +473,6 @@ export type CommandRoutes = {
   onImageExport(blob: BlobRef, name: string, mime: string, session?: SessionId): void
   onMcpList(): void
   onMcpReconnect(server: string): void
-  onPrefsSet(request: PrefsSetRequest): void
   onWebList(): void
   onWebConfigure(provider: string | null): void
 }

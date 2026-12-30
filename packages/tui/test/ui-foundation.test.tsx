@@ -25,14 +25,15 @@ import { formatWholeSeconds, Spinner, spinnerFrameAt } from '../src/ui/primitive
 import { TabBar } from '../src/ui/primitives/TabBar.tsx'
 import { Toast } from '../src/ui/primitives/Toast.tsx'
 import { Viewport } from '../src/ui/primitives/Viewport.tsx'
-import { computeReplacementDiff, parseUnifiedDiff } from '../src/ui/content/adapters/diff.ts'
-import { highlightCode, roleColor } from '../src/ui/content/adapters/highlight.ts'
-import { parseMarkdown } from '../src/ui/content/adapters/marked.ts'
+import { computeReplacementDiff, parseUnifiedDiff, highlightCode, parseMarkdown } from '@magic/content'
+import { roleColor } from '../src/ui/content/adapters/highlight.ts'
 import { CodeBlock } from '../src/ui/content/CodeBlock.tsx'
 import { DiffView } from '../src/ui/content/DiffView.tsx'
 import { MarkdownView } from '../src/ui/content/MarkdownView.tsx'
 import { MermaidView } from '../src/ui/content/MermaidView.tsx'
-import { groupTasksByStage, linkedTasksOf, WorkGraphView } from '../src/ui/content/WorkGraphView.tsx'
+import { groupTasksByStage, linkedTasksOf } from '../src/boards/conversation/work-graph-model.ts'
+import { PsOverlay } from '../src/ui/overlays/panels/ps/PsOverlay.tsx'
+import { createView } from '../src/view.ts'
 import { plain } from './screen.ts'
 
 function renderPlain(node: React.ReactElement, mode: 'dark' | 'light' | 'ansi' | 'no-color' = 'dark'): string {
@@ -319,6 +320,7 @@ describe('T1 Content adapters, renderers, and WorkGraphView', () => {
     expect(tsLines[0]?.some((tok) => tok.role === 'number')).toBe(true)
     expect(tsLines[0]?.some((tok) => tok.role === 'comment')).toBe(true)
 
+    expect(highlightCode('{"x":1}', 'json')[0]?.[0]).toEqual({ text: '{', role: 'operator' })
     const theme = resolveTheme()
     expect(roleColor('keyword', theme)).toBe(theme.accent.purple)
 
@@ -391,7 +393,7 @@ describe('T1 Content adapters, renderers, and WorkGraphView', () => {
     expect(mermaidFallback).toContain('not a valid mermaid syntax %%%')
   })
 
-  test('WorkGraphView groups stages, computes linkage, switches live/confirm modes, zero ASCII connectors', () => {
+  test('PsOverlay renders multi-stage DAG linkage without root/ASCII connectors', () => {
     const tasks: readonly BoardTask[] = [
       makeBoardTask('N1', { status: 'done', title: 'Audit shell' }),
       makeBoardTask('N2', { status: 'done', title: 'Check contracts' }),
@@ -451,45 +453,38 @@ describe('T1 Content adapters, renderers, and WorkGraphView', () => {
     const messages: readonly BoardMessage[] = [
       { collabId: 'collab-1', seq: 1, sender: 'coordinator', content: '@coder-1 work on N3', mentions: ['coder-1'], createdAt: 1000 },
     ]
+    const view = {
+      ...createView(),
+      sessionId: 'origin',
+      collaboration: {
+        originSession: 'origin',
+        collabId: 'collab-1',
+        members,
+        tasks,
+        messages,
+      },
+    }
+    const picker = {
+      source: 'collaboration' as const,
+      rows: tasks.map((t) => ({ value: `task:${t.id}`, label: t.title, meta: '', current: false })),
+      selected: 3, // N4
+    }
 
     const liveFrame = renderPlain(
-      <Box width={96}>
-        <WorkGraphView
-          mode="live"
-          tasks={tasks}
-          selectedTaskId="N4"
-          members={members}
-          messages={messages}
-        />
+      <Box width={104}>
+        <PsOverlay picker={picker} view={view} columns={104} rows={36} />
       </Box>,
     )
     assertNoBoxBordersOrIdeographicPadding(liveFrame)
-    expect(liveFrame).toContain('Roster (1)')
     expect(liveFrame).toContain('@coder-1')
     expect(liveFrame).toContain('Stage 1 2/2')
     expect(liveFrame).toContain('Stage 2 0/2')
-    expect(liveFrame).toContain('root')
+    expect(liveFrame).not.toContain('root')
     expect(liveFrame).toContain(`${SYMBOLS.arrowLeft} N1 N2`)
-    expect(liveFrame).toContain(`${SYMBOLS.arrowUp} upstream`)
-    expect(liveFrame).toContain(`${SYMBOLS.arrowDown} downstream`)
-    expect(liveFrame).toContain('depends: N1, N2')
-    expect(liveFrame).toContain('unlocks: N5')
-    expect(liveFrame).toContain('note: Run integration tests')
-    expect(liveFrame).toContain('Board (1)')
-    expect(liveFrame).toContain('#1 @coordinator')
-
-    const confirmFrame = renderPlain(
-      <Box width={96}>
-        <WorkGraphView
-          mode="confirm"
-          tasks={tasks}
-          selectedTaskId="N4"
-        />
-      </Box>,
-    )
-    assertNoBoxBordersOrIdeographicPadding(confirmFrame)
-    expect(confirmFrame).toContain('Stage 1 (2)')
-    expect(confirmFrame).toContain('Stage 2 (2)')
-    expect(confirmFrame).toContain('Stage 3 (1)')
+    expect(liveFrame).toContain(`${SYMBOLS.arrowUp} 上游`)
+    expect(liveFrame).toContain(`${SYMBOLS.arrowDown} 下游`)
+    expect(liveFrame).toContain('前置 N1, N2')
+    expect(liveFrame).toContain('解锁 N5')
+    expect(liveFrame).toContain('备注：Run integration tests')
   })
 })

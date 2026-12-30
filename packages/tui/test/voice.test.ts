@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { createShell } from '../src/shell.ts'
 import type { VoiceInput } from '../src/shell.ts'
 import { startVoice, startVoiceHotkey } from '../src/voice.ts'
+import { event, TEST_SESSION } from './events.ts'
 import { createSpyTransport } from './fakes.ts'
 
 /**
@@ -68,7 +69,30 @@ describe('语音输入', () => {
     shell.dispose()
   })
 
-    test('右 ⌥ 那一下来自本机监听：按下就开录，与终端编码无关', () => {
+  test('转写在语音设置内返回，退出表单后保留原文和插入点', () => {
+    const voice = fakeVoice()
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, { magicBase: '/test/.magic', voice: voice.voice })
+    shell.key({ kind: 'voice' })
+    shell.key({ kind: 'voice' })
+    for (const char of '/config ') shell.key({ kind: 'char', char })
+    shell.key({ kind: 'enter' })
+    spy.emit(event('model.catalog', { entries: [] }))
+    spy.emit(event('mcp.catalog', { servers: [] }))
+    spy.emit(event('web.state', {}))
+    for (const char of '语音') shell.key({ kind: 'char', char })
+    shell.key({ kind: 'enter' })
+    expect(shell.getView().dock).toMatchObject({ kind: 'picker', picker: { source: 'voice-config' } })
+
+    const text = ' 原样转写。 '
+    voice.say(text)
+    shell.key({ kind: 'escape' })
+    shell.key({ kind: 'escape' })
+    expect(shell.getView()).toMatchObject({ dock: { kind: 'input' }, voice: null, draft: text, caret: text.length })
+    shell.dispose()
+  })
+
+  test('右 ⌥ 那一下来自本机监听：按下就开录，与终端编码无关', () => {
     const voice = fakeVoice()
     const shell = createShell(createSpyTransport().transport, { magicBase: '/test/.magic', voice: voice.voice })
     // 与 `run.ts` 那一跳同形：按键从本机监听来，落到同一个 `toggleVoice`。
@@ -121,6 +145,26 @@ describe('语音输入', () => {
     voice.say('不该出现的字')
     expect(shell.getView().draft).toBe('')
 
+    shell.dispose()
+  })
+
+  test('转写中 Esc 优先取消语音，不向运行中的任务发送停止命令', () => {
+    const voice = fakeVoice()
+    const spy = createSpyTransport()
+    const stops: string[] = []
+    const shell = createShell(spy.transport, { magicBase: '/test/.magic', voice: voice.voice, stop: id => { stops.push(id) } })
+    spy.emit(event('session.state', { active: TEST_SESSION, sessions: [{ archived: false, id: TEST_SESSION, at: 0, title: '测试' }] }))
+    spy.emit(event('turn.start', {}))
+    shell.key({ kind: 'voice' })
+    shell.key({ kind: 'voice' })
+    shell.key({ kind: 'escape' })
+    voice.say('迟到的结果')
+    expect(voice.calls.cancels).toBe(1)
+    expect(shell.getView().voice).toBeNull()
+    expect(shell.getView().draft).toBe('')
+    expect(stops).toEqual([])
+    shell.key({ kind: 'escape' })
+    expect(stops).toEqual([TEST_SESSION])
     shell.dispose()
   })
 
@@ -184,12 +228,12 @@ describe('语音输入', () => {
   test('startVoice 与 startVoiceHotkey 捕获 spawn error 事件而不触发未处理异常', async () => {
     const makeFakeChild = () => {
       const child = new EventEmitter() as EventEmitter & {
-        stdin: { write: () => void }
+        stdin: EventEmitter & { write: () => void }
         stdout: EventEmitter & { setEncoding: () => void }
         stderr: EventEmitter & { setEncoding: () => void; resume: () => void }
         kill: () => void
       }
-      child.stdin = { write: () => {} }
+      child.stdin = Object.assign(new EventEmitter(), { write: () => {} })
       child.stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} })
       child.stderr = Object.assign(new EventEmitter(), { setEncoding: () => {}, resume: () => {} })
       child.kill = () => {}
@@ -222,6 +266,8 @@ describe('语音输入', () => {
 
     await Promise.resolve()
     await Promise.resolve()
+    voiceChild.stdin.emit('error', new Error('EPIPE'))
+    hotkeyChild.stdin.emit('error', new Error('EPIPE'))
     voiceChild.emit('error', new Error('ENOENT'))
     hotkeyChild.emit('error', new Error('ENOENT'))
     stopHotkey()

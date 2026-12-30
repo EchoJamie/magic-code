@@ -68,7 +68,7 @@ Magic Code 支持通过用户显式配置接入本地 `stdio` 与远端 `Streama
   - **未改动服务器**：保持既有连接存活，不中断、不重连。
 - **单次请求边界**：热加载不会在单次模型流式请求中途篡改工具表，变更从下一轮模型请求开始生效。
 - **状态同步**：空白窗口 `/mcp`、活会话 `/mcp` 与 macOS 原生状态投影都会实时刷新最新服务器列表与连接状态；多智能体 `readonly: true` Worker 在热加载后仍保持禁用外部 MCP 工具。
-- **无需重启边界**：配置项中 `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`、`skills`、`preferences`、`network`、`debugMode`、`logLevel` 均支持无需重启的热加载（其中 `models` 与 `defaultTier` 变更保留已运行会话/Agent 的当前锁定模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效）；`workspaceRoots` 与 `agentRoles` 对新会话或新派生 Worker 生效；仅切换 `<magicBase>` 数据目录或二进制升级需要重启 Engine。
+- **无需重启边界**：Engine 配置项中 `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`、`skills`、`network`、`debugMode`、`logLevel` 均支持无需重启的热加载（其中 `models` 与 `defaultTier` 变更保留已运行会话/Agent 的当前锁定模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效）；`workspaceRoots` 与 `agentRoles` 对新会话或新派生 Worker 生效；`preferences.json` 由客户端本机自治读写与热同步，不经过 Engine；仅切换 `<magicBase>` 数据目录或二进制升级需要重启 Engine。
 
 ## 4. 权限与调用失败语义
 

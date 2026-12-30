@@ -1,5 +1,7 @@
 import type {
   AgentId,
+  BackgroundCommand,
+  BackgroundView,
   BoardMessage,
   BlobRef,
   ClusterAction,
@@ -8,6 +10,7 @@ import type {
   CollaborationView,
   EventDataOf,
   GitStateEventData,
+  InputMode,
   InputPurpose,
   MagicConfig,
   ModelCatalogRow,
@@ -28,6 +31,7 @@ import type {
   StatusLineConfig,
   UsedSkill,
   VendorInfo,
+  VoicePublicConfig,
   WorkContextSnapshot,
   WorkspaceCandidate,
 } from '@magic/protocol'
@@ -163,11 +167,26 @@ export type PickerRow = {
   readonly keep?: string
 }
 
+export type PsConfirmStop =
+  | { readonly kind: 'member'; readonly name: string; readonly hasWorktree: boolean }
+  | { readonly kind: 'background'; readonly key: string; readonly id: string; readonly command: string; readonly isTool?: boolean }
+
+export type PsPanelState = {
+  readonly boardFilter?: 'all' | 'key' | undefined
+  readonly confirmStop?: PsConfirmStop | null | undefined
+  readonly loading?: boolean | undefined
+  readonly backgroundDetail?: {
+    readonly command: BackgroundCommand
+    readonly result?: BackgroundView['result']
+  } | undefined
+}
+
 export type Picker = {
   readonly source:
     | 'background'
     | 'background-detail'
     | 'collaboration'
+    | 'collaboration-board'
     | 'collaboration-records'
     | 'session'
     | 'session-actions'
@@ -193,6 +212,7 @@ export type Picker = {
     | 'model-reasoning'
     | 'models-dev'
     | 'config'
+    | 'voice-config'
     | 'task'
     | 'status'
     | 'statusline'
@@ -220,6 +240,7 @@ export type Picker = {
   readonly filterCaret?: number
   readonly filter?: string
   readonly anchor?: { readonly start: number; readonly end: number }
+  readonly ps?: PsPanelState | undefined
 }
 
 export type PromptState = {
@@ -246,7 +267,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
   { name: '/btw', summary: '打开独立旁路只读快问视窗（不打断当前任务、退出即焚）', argHint: '[问题 · 支持 @文件 与贴图]' },
   { name: '/goal', summary: '设定全局目标（外部观测监工；pause 暂停 / stop 解除）', argHint: '[<condition> | pause | stop]' },
-  { name: '/ps', summary: '查看协作成员与后台命令' },
+  { name: '/ps', summary: '查看协作、看板与后台命令' },
   { name: '/schedule', summary: '查看收件箱报告与管理定时任务' },
   { name: '/memory', summary: '查看工作笔记与会话引用' },
   { name: '/compact', summary: '压缩当前会话，可附本次重点' },
@@ -415,7 +436,9 @@ export type ShellView = {
   readonly themeMode: ThemeMode
   readonly spinnerStyle: SpinnerStyle
   readonly turnDuration: 'elapsed' | 'active'
+  readonly inputMode: InputMode
   readonly voiceEnabled: boolean
+  readonly voiceConfig?: VoicePublicConfig | undefined
   readonly workspace: string | null
   readonly gitState: GitStateEventData | null
   readonly targetContext?: WorkContextSnapshot | undefined
@@ -428,7 +451,9 @@ export type CreateViewInput = {
   readonly themeMode?: ThemeMode | undefined
   readonly spinnerStyle?: SpinnerStyle | undefined
   readonly turnDuration?: 'elapsed' | 'active' | undefined
+  readonly inputMode?: InputMode | undefined
   readonly voiceEnabled?: boolean | undefined
+  readonly voiceConfig?: VoicePublicConfig | undefined
   readonly workspace?: string | null | undefined
   readonly gitState?: GitStateEventData | null | undefined
   readonly targetContext?: WorkContextSnapshot | undefined
@@ -491,7 +516,9 @@ export function createView(input: CreateViewInput = {}): ShellView {
     themeMode: input.themeMode ?? 'auto',
     spinnerStyle: input.spinnerStyle ?? 'starburst',
     turnDuration: input.turnDuration ?? 'elapsed',
+    inputMode: input.inputMode ?? 'queue',
     voiceEnabled: input.voiceEnabled === true,
+    voiceConfig: input.voiceConfig,
     workspace: input.workspace ?? null,
     gitState: input.gitState ?? null,
     targetContext: input.targetContext,

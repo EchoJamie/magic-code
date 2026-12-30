@@ -39,7 +39,7 @@
 | `board` | 全员可读发；`tasks` 写仅限协调者 | `action: "post" \| "read" \| "tasks"`：`post`（`content` 支持 `@name`/`@coordinator`/`@all` 唤醒与 `#seq` 引用）；`read`（`since?` 增量读取并附带任务快照）；`tasks`（`op: "create" \| "update" \| "clear"`, `tasks` / `task` 维护轻量无审批 DAG） |
 | `background` | 仅协调者 | `action: "wait" \| "stop"`：`wait` 传入 `ids` 非空去重数组让出当前轮次直到任一目标变化；`stop` 传入 `id` 停止本会话后台命令或脱钩的后台工具任务（`exec` / `web_fetch` / `web_search` / `mcp__*` 统一使用 `bg-N` 编号、`/ps` 面板与完成通知） |
 | `worktree` | 协调者全动作；Worker 仅 `list` | **始终静态注册**（非 Git 目录或多仓父目录亦可调用）。`action: "list" \| "create" \| "switch" \| "leave" \| "remove"`，按动作搭配 `repo?`、`branch?`、`base?`、`alias?`、`createBranch?`、`target?`、`force?`、`forceExternal?` |
-| `schedule` | 仅主会话／协调者；无人值守定时会话内只读 | 受控单工具定时任务委派：`action: "list" \| "inspect" \| "create" \| "update" \| "pause" \| "resume" \| "delete"`，搭配 `id?`、`title?`、`workspace?`、`prompt?`、`trigger?`（`once` / `interval` / `cron` + IANA 时区）。`list`/`inspect` 只读；所有写操作必须先经终端显式确认卡（标题/工作区/频率与下次触发时间/任务内容）由用户确认后才生效，取消零副作用；定时触发的无人值守会话内禁止写操作（防递归自调度），且交互式鉴权（如 `sudo` 密码）快速失败并写入收件箱报告 |
+| `schedule` | 仅主会话／协调者；无人值守定时会话内只读 | 受控单工具定时任务委派：`action: "list" \| "inspect" \| "create" \| "update" \| "pause" \| "resume" \| "delete"`，搭配 `id?`、`title?`、`workspace?`、`prompt?`、`trigger?`（`once` / `interval` / `cron` + IANA 时区）。`list`/`inspect` 只读；写操作须由用户在终端或原生客户端的确认卡上核对标题、工作区、频率、下次触发时间及任务内容并批准后才生效。关闭终端后可在伴侣或接回的会话中继续确认，取消不产生变更；定时触发的无人值守会话内禁止写操作（防递归自调度），且交互式鉴权（如 `sudo` 密码）快速失败并写入收件箱报告 |
 
 ## 2. 权限与安全策略（默认放行 + 硬禁止清单）
 
@@ -60,14 +60,14 @@
 | `/schedule` | 打开定时任务与收件箱双视图面板（纯控制面，零模型 token）：<br>- **收件箱视图（默认落地）**：展示 `unread` 报告（按 `f` 切换至 `archived`），含标题、触发时间、结果与摘要；`Enter` 只读打开对应会话查看完整历史（不污染 `/resume`；发送首条回复后自动晋升为普通会话），`m` 归档／标为未读。<br>- **定时任务视图（`Tab` / `Shift+Tab` 切换）**：列出全部任务（标题、工作区、频率、下次触发时间、状态 `active`/`paused`/`completed`/`faulted`）；`p` 暂停／恢复、`r` 立即执行、`d` 确认删除、`Enter` 查看该任务运行历史。 |
 | `/memory` | `/memory` 只读查看当前会话 `MEMORY.md` 工作笔记、主题文件与引用（支持插入 `@纠正[...]` 到草稿）；`/memory tidy [重点]` 请求整理工作笔记。`MEMORY.md` 跨 `/compact` 持久保留 |
 | `/compact [重点]` | 压缩当前会话上下文（使用 `cantrip` 关闭思考）；已有压缩状态时单独输入 `/compact` 可查看压缩列表 |
-| `/ps` | 打开「整件工作」浮层，按 `Tab` / `Shift+Tab` 在「协作看板」与「后台命令」间切换 |
+| `/ps` | 打开协作浮层，按 `Tab` / `Shift+Tab` 在「协作」「看板」「后台」三页间切换（无协作时收敛为「协作」「后台」） |
 | `/wt [leave]` | `/wt` 查看当前项目仓库与 worktree 状态；`/wt leave` 退出当前挂载的 worktree 回到主工作区（保留目录） |
 | `/model [子命令]` | 切换模型档位（`Cantrip`/`Spell`/`Arcane`）；支持 `/model connect`、`/model manage`、`/model refresh [连接]` |
 | `/effort [参数]` | 设置当前会话或选中成员的思考等级（`default` / `off` / 档位 / token 预算） |
 | `/skills [关键词]` | 浏览或筛选可用技能，选中后插入草稿 |
 | `/mcp [服务器\|reconnect <服务器>]` | 查看 MCP 服务器与工具状态，或显式重连指定服务器 |
 | `/web` | 选择网页查询与搜索使用的 DeepSeek 官方连接 |
-| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、数据目录与工作区根、主题、明暗、实验性语音输入） |
+| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、输入方式、数据目录与工作区根、主题、明暗、实验性语音输入）。语音行按 Space 开关，按 Enter 配置系统端侧或 OpenAI 兼容转写服务 |
 | `/cluster [子命令]` | 管理引擎集群互联（`status`/`enable`/`disable`/`port`/`export`/`add`/`edit`/`pause`/`resume`/`remove`/`reconnect`/`reset-pairing`） |
 | `/target [节点\|local] [路径]` | 查看或切换工作节点与工作区（`/target status` 查当前目标；`/target local` 回本机） |
 | `/resume` | 浏览/搜索普通与已归档会话（`Tab` 切工作区，`Shift+Tab` 切普通/归档，`Ctrl+G` 管理） |
@@ -80,5 +80,5 @@
 
 ### 常用终端快捷键与 CLI 入口
 
-- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Alt+Enter` 选择输入用途 · `Tab` 补全／忙时插入 · `Esc` 返回/停止当前运行并保留草稿 · `Ctrl+R` 重连 · `Ctrl+O` 查看记录 · `Ctrl+T` 展开/收起计划 · `Ctrl+P`/`Ctrl+N` 召回历史输入 · `Ctrl+C` 工作中选停止/转后台/退出，空闲 1 秒内连按两次退出界面。
+- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Alt+Enter`（macOS `Option+Enter`）以另一输入方式提交（排队／插队互切） · `Tab` 补全／忙时插入 · `Esc` 返回/停止当前运行并保留草稿 · `Ctrl+R` 重连 · `Ctrl+O` 查看记录 · `Ctrl+T` 展开/收起计划 · `Ctrl+P`/`Ctrl+N` 召回历史输入 · `Ctrl+C` 工作中选停止/转后台/退出，空闲 1 秒内连按两次退出界面。
 - **CLI 命令**：`magic` · `magic resume <id>` · `magic cluster` · `magic engine status|start|stop` · `magic --model <cantrip|spell|arcane>` · `magic --node <节点> --workspace <路径>` · `magic doctor` · `magic insights overview|trace|entry` · `magic --debug|--no-debug --log-level <level>`。

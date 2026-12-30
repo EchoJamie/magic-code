@@ -9,8 +9,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
     "@magic/agent-core": "workspace:*",
+    "@magic/content": "workspace:*",
     "@magic/protocol": "workspace:*",
+    "mermaid-glyph": "^0.1.0",
     "undici": "7.29.1"
   },
   "devDependencies": {

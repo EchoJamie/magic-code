@@ -278,6 +278,40 @@ export type MagicConfig = {
   readonly mcp?: McpConfig
 }
 
+/** 连接保存与调用来源共用的地址规则；保留基础路径，仅移除末尾斜杠。 */
+export function normalizeBaseURL(base: string): string {
+  const endpoint = new URL(base)
+  // href 同时覆盖空查询/片段分隔符（URL.search/hash 对单独的 ?/# 返回空串）。
+  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.href.includes('?') || endpoint.href.includes('#')) throw new Error('基础地址须为无凭据、查询参数和片段的 HTTP/HTTPS URL')
+  return endpoint.href.replace(/\/+$/, '')
+}
+
+export const VOICE_API_KEY_ENV = 'MAGIC_VOICE_API_KEY'
+export const DEFAULT_VOICE_TIMEOUT_MS = 30_000
+export type VoiceBackendMode = 'system' | 'openai'
+export type VoiceOpenAIConfig = {
+  readonly baseURL?: string
+  readonly model?: string
+  readonly apiKey?: string
+  readonly language?: string
+  readonly timeoutMs?: number
+}
+
+export type VoiceConfig = {
+  readonly backend?: VoiceBackendMode
+  readonly openai?: VoiceOpenAIConfig
+}
+
+export type VoiceOpenAIPublicConfig = Omit<VoiceOpenAIConfig, 'apiKey'> & {
+  readonly keyConfigured: boolean
+  readonly keySource: 'config' | 'env' | 'none'
+}
+
+export type VoicePublicConfig = {
+  readonly backend: VoiceBackendMode
+  readonly openai: VoiceOpenAIPublicConfig
+}
+
 /** 个人／界面偏好（落盘于 `<magic.base>/preferences.json`，独立于 `MagicConfig`）。 */
 export type UserPreferences = {
   /** **状态行放哪几格**——见 `StatusLineConfig`。**键缺省＝默认那条**。 */
@@ -294,6 +328,8 @@ export type UserPreferences = {
   readonly inputMode?: InputMode
   /** **实验性功能**——见 `ExperimentalConfig`。**键缺省＝全关**。 */
   readonly experimental?: ExperimentalConfig
+  /** 转写后端保存在输入端，启停独立由 experimental.voice 控制。 */
+  readonly voice?: VoiceConfig
 }
 
 /**

@@ -1,3 +1,4 @@
+import { mutateSchedule } from './scheduler.ts'
 import {
   CONFIG_FILE_NAME,
   PENDING_INPUT_LIMIT,
@@ -7,16 +8,15 @@ import {
   type Command,
   type ResumeResolution,
   type StopScope,
-  type UserPreferences,
   type Wire,
 } from '@magic/protocol'
-import { configStamp, loadConfig, loadPreferences, setPreferences } from '../../state/index.ts'
+import { configStamp, loadConfig } from '../../state/index.ts'
 import { ARCHIVED_NOTE, resumeLineText } from '../session-management.ts'
 import { controlLink } from '../control-plane.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
 import { createWorkEnvironment } from '../../state/work-environment.ts'
 import { linkOf, type Link } from '../wire.ts'
-import { memoryWorkspace, readMemory } from '../memory.ts'
+import { memoryWorkspace, readNotes } from '../memory.ts'
 import { query as observe, workspaceOf } from '../../state/observation.ts'
 import { refresh } from '../facts.ts'
 import { resolveGitObserver } from '../../coding-defaults.ts'
@@ -34,7 +34,7 @@ import {
   resolveConnection,
   stripInputImageData,
 } from '@magic/agent-core'
-import { installInputCommands } from './commands-input.ts'
+import { broadcastGoal as sendGoal, installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installReadCommands, READONLY_COMMANDS, welcomeNotices } from './commands-read.ts'
@@ -42,6 +42,37 @@ import { installSettingsCommands } from './commands-settings.ts'
 import { buildWorkContextSnapshot, localWorkOriginOf, validateTargetWorkspace } from '../work-context.ts'
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
+
+export function requestCompaction(
+  ctx: ManagerContext, request: Extract<Command, { type: 'compact.request' }>,
+  conn: Pick<ClientConn, 'cwd' | 'explicitWorkspace' | 'environment'>,
+) {
+  const { sessions, store, lastRuns, connections, control } = ctx
+  return ctx.compactions.request(request, async (signal, started) => {
+    const release = sessions.admit(sessions.workRoot(request.session))
+    try {
+      signal.throwIfAborted()
+      if (ctx.stopped) throw new Error('Engine 正在停止')
+      const entries = await store.readEntriesBack(request.session, undefined, 1)
+      if (entries.length === 0) return { requestId: request.requestId, state: 'no-material', reason: '没有可压缩材料' }
+      const workspace = await memoryWorkspace(store, request.session, [])
+      signal.throwIfAborted()
+      const previous = lastRuns.get(request.session)
+      let executor = ctx.liveOf(request.session)
+      if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一次执行尚未完全结束，暂未执行压缩')
+      executor ??= ctx.spawn({
+        session: request.session,
+        explicit: true,
+        cwd: workspace[0] ?? conn.cwd,
+        ...(workspace.length === 0 && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
+        environment: conn.environment,
+      })
+      if (executor === undefined) throw new Error('无法启动执行进程以完成压缩')
+      for (const watcher of connections.clients.values()) if (watcher.selectedSession === request.session && watcher.target !== executor) connections.bind(watcher, executor)
+      return await control.compact(executor, request, signal, started)
+    } finally { release() }
+  })
+}
 
 /** 客户端命令的受理、路由与回执。 */
 export function installCommands(ctx: ManagerContext): void {
@@ -114,6 +145,16 @@ export function installCommands(ctx: ManagerContext): void {
     void ctx.runStops.escalateStop(executor)
   }
 
+  // 计划确认可由伴侣或接回会话的终端继续处理，密码请求随最后一个可答复的窗口离开而取消。
+  function cancelUnwatchedAuth(): void {
+    if (ctx.native.hasDesktopObserver) return
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+        cancelQuestion(requestId, pending.executor)
+      }
+    }
+  }
+
   function detachForSwitch(conn: ClientConn): void {
     ctx.btw?.dropConn(conn.id)
     const prevTarget = conn.target
@@ -128,11 +169,7 @@ export function installCommands(ctx: ManagerContext): void {
       }
     }
     connections.detachSelection(conn)
-    for (const [requestId, pending] of questionRequests) {
-      if (connections.watching(pending.executor).length === 0) {
-        cancelQuestion(requestId, pending.executor)
-      }
-    }
+    cancelUnwatchedAuth()
   }
 
   async function switchLocalTarget(
@@ -470,14 +507,6 @@ export function installCommands(ctx: ManagerContext): void {
         }
       }
 
-      let preferences: UserPreferences
-      try {
-        preferences = loadPreferences({ magic: options.magic }).preferences
-      } catch (error) {
-        sendWelcomeRefusal(link, error instanceof Error ? error.message : String(error))
-        return
-      }
-
       const workContext = await buildWorkContextSnapshot({
         magic: options.magic,
         identity: identityWithNode(),
@@ -539,7 +568,6 @@ export function installCommands(ctx: ManagerContext): void {
           })(),
         ),
         workContext,
-        preferences,
       })
 
       if (resume !== undefined && resume.status !== 'matched') {
@@ -593,7 +621,7 @@ export function installCommands(ctx: ManagerContext): void {
         if (greeted) { link.close(); return }
         greeted = true
       }
-      if (!isRemotePeer && ctx.native.receive(link, message)) return
+      if (!isRemotePeer && ctx.native.receive(link, message, cancelUnwatchedAuth)) return
       if (message.t === 'hello' && message.role === 'observer') {
         if (isRemotePeer) link.close()
         return
@@ -669,7 +697,7 @@ export function installCommands(ctx: ManagerContext): void {
           if (client.remotePeer === undefined && message.environment !== undefined) {
             connections.updateEnvironment(client, message.environment)
           }
-          void ctx.onCommand(client, message.gen, message.cmd)
+          await ctx.onCommand(client, message.gen, message.cmd)
         }
         if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
         if (message.t === 'stop.confirm') ctx.confirmStop(client, message.session)
@@ -731,6 +759,7 @@ export function installCommands(ctx: ManagerContext): void {
           // **拒收落账**：不经 pending 直接落 rejected 行，原稿留账可 retry；回执 (session,ref)。
           const ref = command.ref ?? crypto.randomUUID()
           store.serviceFor(session).inputs.reject(stripInputImageData({ ...command, ref }), ARCHIVED_NOTE, now(), 'archived')
+          ctx.pushRuns()
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason: ARCHIVED_NOTE, rejectedKind: 'archived' } } })
         } else {
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref: input.ref, reason: ARCHIVED_NOTE } } })
@@ -752,8 +781,8 @@ export function installCommands(ctx: ManagerContext): void {
           for (const ref of input.refs ?? []) {
             if (ref.kind !== 'note') continue
             if (ref.session !== target || target == null) throw new Error('纠正对象与发送目标不一致；请回到原目标交代')
-            const latest = await readMemory(store, target, [], { path: ref.source })
-            if (!latest.notes?.page) throw new Error('所选笔记已不可读取；草稿保留，请重新查看')
+            const latest = await readNotes(store, target, { path: ref.source })
+            if (!latest.page) throw new Error('所选笔记已不可读取；草稿保留，请重新查看')
           }
           const existing = target == null || input.ref === undefined ? undefined : store.serviceFor(target).inputs.get(input.ref)
           const atCapacity = existing === undefined && target != null
@@ -1055,30 +1084,7 @@ export function installCommands(ctx: ManagerContext): void {
       const request = command
       const state = request.type === 'compact.query' ? await compactions.query(request.session, request.requestId)
         : request.type === 'compact.cancel' ? await compactions.cancel(request.session, request.requestId)
-        : await compactions.request(request, async (signal, started) => {
-          const release = sessions.admit(workRoot(request.session))
-          try {
-            signal.throwIfAborted()
-            if (ctx.stopped) throw new Error('Engine 正在停止')
-            const entries = await store.readEntriesBack(request.session, undefined, 1)
-            if (entries.length === 0) return { requestId: request.requestId, state: 'no-material', reason: '没有可压缩材料' }
-            const workspace = await memoryWorkspace(store, request.session, [])
-            signal.throwIfAborted()
-            const previous = lastRuns.get(request.session)
-            let executor = ctx.liveOf(request.session)
-            if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一次执行尚未完全结束，暂未执行压缩')
-            executor ??= ctx.spawn({
-              session: request.session,
-              explicit: true,
-              cwd: workspace[0] ?? conn.cwd,
-              ...(workspace.length === 0 && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
-              environment: conn.environment,
-            })
-            if (executor === undefined) throw new Error('无法启动执行进程以完成压缩')
-            for (const watcher of clients.values()) if (watcher.selectedSession === request.session && watcher.target !== executor) connections.bind(watcher, executor)
-            return await control.compact(executor, request, signal, started)
-          } finally { release() }
-        })
+        : await requestCompaction(ctx, request, conn)
       if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: request.session, kind: 'compact.state', data: state } })
       return
     }
@@ -1122,16 +1128,7 @@ export function installCommands(ctx: ManagerContext): void {
     // set / resume 若当前处于空闲（Ready）则立即投递输入触发执行，若运行中则静默生效。
     if (command.type === 'goal.set' || command.type === 'goal.pause' || command.type === 'goal.resume' || command.type === 'goal.stop') {
       const broadcastGoal = (goalSession: string, goal: import('@magic/protocol').GoalObject | null, at: number) => {
-        const sent = new Set<number>()
-        if (!conn.link.closed) {
-          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at, session: goalSession, kind: 'goal.changed', data: { goal } } })
-          sent.add(conn.id)
-        }
-        for (const watcher of clients.values()) {
-          if (!sent.has(watcher.id) && !watcher.link.closed && watcher.selectedSession === goalSession) {
-            watcher.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at, session: goalSession, kind: 'goal.changed', data: { goal } } })
-          }
-        }
+        sendGoal(ctx, goalSession, at, goal, conn)
         ctx.native.changed()
       }
       const isRunning = (goalSession: string): boolean => {
@@ -1235,60 +1232,10 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
       try {
-        if (command.type === 'schedule.create') {
-          scheduler.create({
-            title: command.title,
-            workspace: command.workspace,
-            prompt: command.prompt,
-            trigger: command.trigger,
-          }, command.requestId)
-        } else if (command.type === 'schedule.update') {
-          const updated = scheduler.update({
-            id: command.id,
-            ...(command.title === undefined ? {} : { title: command.title }),
-            ...(command.workspace === undefined ? {} : { workspace: command.workspace }),
-            ...(command.prompt === undefined ? {} : { prompt: command.prompt }),
-            ...(command.trigger === undefined ? {} : { trigger: command.trigger }),
-          }, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.pause') {
-          const updated = scheduler.pause(command.id, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.resume') {
-          const updated = scheduler.resume(command.id, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.delete') {
-          const removed = scheduler.remove(command.id, command.requestId)
-          if (!removed) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.runNow') {
-          const result = scheduler.runNow(command.id, command.requestId)
-          if (!result.ok && result.note !== undefined) {
-            conn.link.send({ t: 'line', text: result.note })
-            scheduler.broadcastCatalog(conn, command.requestId, result.note)
-          }
-        } else {
-          const updated = scheduler.setInboxStatus(command.runId, command.status, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到运行记录：${command.runId}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
+        const note = mutateSchedule(scheduler, command)
+        if (note) {
+          conn.link.send({ t: 'line', text: note })
+          scheduler.broadcastCatalog(conn, command.requestId, note)
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
@@ -1304,50 +1251,6 @@ export function installCommands(ctx: ManagerContext): void {
       conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: result.session, kind: 'session.managed', data: result } })
       return
     }
-    // 界面偏好只写配置，不依附一代任务执行者，也不创建会话。
-    if (command.type === 'prefs.set') {
-      if (conn.remotePeer !== undefined) {
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state',
-            data: { note: '个人偏好仅在入口设备本地修改' },
-          },
-        })
-        return
-      }
-      try {
-        const loaded = loadPreferences({ magic: options.magic })
-        const outcome = await setPreferences({ path: loaded.path, expectedStamp: loaded.stamp, request: command })
-        if (outcome.ok) ctx.publishPreferences(conn)
-        const prefs = outcome.ok ? loadPreferences({ magic: options.magic }).preferences : loaded.preferences
-        // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-        const spinnerStyle = prefs.motion?.style ?? 'starburst'
-        const changed = [
-          command.statusLine === undefined ? '' : '状态行',
-          command.theme === undefined ? '' : '主题',
-          command.motionStyle === undefined ? '' : '动效图标',
-          command.turnDuration === undefined ? '' : '本轮耗时',
-          command.inputMode === undefined ? '' : '输入方式',
-          command.voice === undefined ? '' : '语音输入',
-        ].filter(Boolean).join(' · ')
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
-              ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
-              turnDuration: prefs.turnDuration ?? 'elapsed',
-              themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
-              themeMode: prefs.theme?.mode ?? 'auto',
-              spinnerStyle,
-              voice: prefs.experimental?.voice === true,
-              inputMode: prefs.inputMode ?? 'queue',
-              note: outcome.ok ? `已更新：${changed}` : `${changed}没改成——${outcome.reason}`,
-            }
-          }
-        })
-      } catch (error) { conn.link.send({ t: 'line', text: `界面设置没改成：${error instanceof Error ? error.message : String(error)}` }) }
-      return
-    }
-
     // 观察面在**没有活跃工作目标**时由管理者自答（不造会话）。**预热件也算没有**（三期）：
     // 它还没有会话，把这些读面命令 deliver 过去只会触发 model/skills 域的「没有会话先
     // 开一条」——凭空造出一条空白会话行，/resume 列表上排最前，接回的用户一选就是空历史。
@@ -1776,7 +1679,6 @@ export function installCommands(ctx: ManagerContext): void {
     )
   }
 
-  /** 一个窗口走了：收掉再没人看着的 secret-auth 请求。 */
   function dropConnection(id: number): void {
     ctx.btw?.dropConn(id)
     ctx.gateway?.unregisterLocalConn(id)
@@ -1784,11 +1686,7 @@ export function installCommands(ctx: ManagerContext): void {
     for (const [key, owner] of collaborationInputs) {
       if (owner.conn.id === id) collaborationInputs.delete(key)
     }
-    for (const [requestId, pending] of questionRequests) {
-      if (connections.watching(pending.executor).length === 0) {
-        cancelQuestion(requestId, pending.executor)
-      }
-    }
+    cancelUnwatchedAuth()
   }
 
   /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 交由对应请求回调落定。 */

@@ -48,28 +48,28 @@
 以下结论均基于当前仓库源码核实：
 
 - **路径解析分裂点**：
-  - [workspace.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/resources/src/workspace.ts#L114-L126) 的 `defaultRoot()` 在构造期定死；
-  - [sandbox.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/resources/src/sandbox.ts#L108-L165) 已承接 `exec` / `read` / `write` / `list` / `match`，且维护了可变的 `sessionCwd` / `previousCwd`；
-  - [dispatch.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/tools/src/dispatch.ts#L207-L224) 中 `exec` 走了 `sessionAware`（由 `sandbox.sessionCwd()` 决定基准），而 `read`/`write`/`edit`/`ls`/`grep`/`glob` 直接调用 `workspace.resolve(path)`（死盯 `defaultRoot()`）。
+  - [workspace.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/resources/src/workspace.ts#L114-L126) 的 `defaultRoot()` 在构造期定死；
+  - [sandbox.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/resources/src/sandbox.ts#L108-L165) 已承接 `exec` / `read` / `write` / `list` / `match`，且维护了可变的 `sessionCwd` / `previousCwd`；
+  - [dispatch.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/tools/src/dispatch.ts#L207-L224) 中 `exec` 走了 `sessionAware`（由 `sandbox.sessionCwd()` 决定基准），而 `read`/`write`/`edit`/`ls`/`grep`/`glob` 直接调用 `workspace.resolve(path)`（死盯 `defaultRoot()`）。
 - **发现与执行跟随点**：
-  - [rules.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/resources/src/rules.ts#L222-L223)、[skills.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/resources/src/skills.ts#L286)、[materials.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/resources/src/materials.ts#L167)、[background.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/resources/src/background.ts#L233) 消费 `WorkspaceService`。切入 worktree 时需要让规则/技能/后台执行默认基准随活跃靶面联动，而不改持久归属 `sessions.workspace`。
+  - [rules.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/resources/src/rules.ts#L222-L223)、[skills.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/resources/src/skills.ts#L286)、[materials.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/resources/src/materials.ts#L167)、[background.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/resources/src/background.ts#L233) 消费 `WorkspaceService`。切入 worktree 时需要让规则/技能/后台执行默认基准随活跃靶面联动，而不改持久归属 `sessions.workspace`。
 - **数据层与持久化**：
-  - [schema.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/data/src/schema.ts#L27-L64) 当前 `SCHEMA_VERSION = '5'`，已有 v3→v4 原地 `ALTER TABLE` 迁移模板（A3：不删不重建）；
-  - [store.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/data/src/store.ts#L204-L205) 提供 `anchorSessionWorkspace`。
+  - [schema.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/data/src/schema.ts#L27-L64) 当前 `SCHEMA_VERSION = '5'`，已有 v3→v4 原地 `ALTER TABLE` 迁移模板（A3：不删不重建）；
+  - [store.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/data/src/store.ts#L204-L205) 提供 `anchorSessionWorkspace`。
 - **宿主调度与 DAG 协作**：
-  - [executor.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/host/src/executor.ts#L135-L170) 在接续会话时读取 `session.workspace` 覆盖 `cwd` 并调用 `assemble`；
-  - [lifecycle.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/host/src/manager/lifecycle.ts#L27-L94) 的 `workRoot(session)` 天然把主会话与其派生的协作成员归为同一根，`startMember` 在此拉起成员执行者；
-  - [factory.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/assembly/src/agent-assembly/factory.ts#L6-L120) 已模板化四类 `AgentProfile`（`main` / `dag-worker` / `delegate` / `consultation`），可直接控制工具可见性。
+  - [executor.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/host/src/executor.ts#L135-L170) 在接续会话时读取 `session.workspace` 覆盖 `cwd` 并调用 `assemble`；
+  - [lifecycle.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/host/src/manager/lifecycle.ts#L27-L94) 的 `workRoot(session)` 天然把主会话与其派生的协作成员归为同一根，`startMember` 在此拉起成员执行者；
+  - [factory.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/assembly/src/agent-assembly/factory.ts#L6-L120) 已模板化四类 `AgentProfile`（`main` / `dag-worker` / `delegate` / `consultation`），可直接控制工具可见性。
 - **动态提示词先例**：
-  - [background.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/conversation/src/prompt/background.ts#L89-L92) 与 [assembly.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/conversation/src/prompt/assembly.ts#L58-L76) 已建立「静态 4 段 + 动态尾块（每请求现取）」结构，可同构复用于当前 worktree 注入。
+  - [background.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/conversation/src/prompt/background.ts#L89-L92) 与 [assembly.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/conversation/src/prompt/assembly.ts#L58-L76) 已建立「静态 4 段 + 动态尾块（每请求现取）」结构，可同构复用于当前 worktree 注入。
 - **三端状态展示**：
-  - 契约与设置：[config.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/contracts/src/shared/config.ts#L325) 的 `StatusLineCell`、[settings/config.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/client/shell/src/boards/settings/config.ts#L288-L322) 的 `STATUS_LINE_CELLS` 与 `STATUS_LINE_DEFAULT`；
-  - TUI：[status.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/client/shell/src/components/status.ts#L176-L191) 与 [shell-status.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/client/shell/src/shell-status.ts#L21-L69)；
-  - macOS：[native.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/contracts/src/conversation/native.ts#L32-L50) 的 `NativeWork`、[native-projection.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/host/src/native-projection.ts#L30-L52)、[NativeWire.swift](file:///Users/jamie/namespace/github/magic/magic-code/apps/macos/MagicCode/Runtime/NativeWire.swift#L85-L140)、[StatusPanel.swift](file:///Users/jamie/namespace/github/magic/magic-code/apps/macos/MagicCode/StatusBar/StatusPanel.swift#L186-L198)。
+  - 契约与设置：[config.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/contracts/src/shared/config.ts#L325) 的 `StatusLineCell`、[settings/config.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/client/shell/src/boards/settings/config.ts#L288-L322) 的 `STATUS_LINE_CELLS` 与 `STATUS_LINE_DEFAULT`；
+  - TUI：[status.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/client/shell/src/components/status.ts#L176-L191) 与 [shell-status.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/client/shell/src/shell-status.ts#L21-L69)；
+  - macOS：[native.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/contracts/src/conversation/native.ts#L32-L50) 的 `NativeWork`、[native-projection.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/host/src/native-projection.ts#L30-L52)、[NativeWire.swift](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/apps/macos/MagicCode/Runtime/NativeWire.swift#L85-L140)、[StatusPanel.swift](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/apps/macos/MagicCode/StatusBar/StatusPanel.swift#L186-L198)。
 
 ### 3.2 模块边界与对外接口契约（内聚设计）
 
-结合 [scaffold.test.ts](file:///Users/jamie/namespace/github/magic/magic-code/test/scaffold.test.ts#L1-L72) 的包边界守卫（「非装配包只依赖 `@magic/contracts`」「域包文件系统触达仅限 `@magic/data` · `@magic/resources`」「公开面仅从包根 `exports['.']` 导出」），Worktree 能力采用**契约先行 + 模块收拢**设计，不把逻辑散落到工具层、对话层或宿主层：
+结合 [scaffold.test.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/test/scaffold.test.ts#L1-L72) 的包边界守卫（「非装配包只依赖 `@magic/contracts`」「域包文件系统触达仅限 `@magic/data` · `@magic/resources`」「公开面仅从包根 `exports['.']` 导出」），Worktree 能力采用**契约先行 + 模块收拢**设计，不把逻辑散落到工具层、对话层或宿主层：
 
 1. **接口契约层（`packages/contracts/src/worktree/`，由 `@magic/contracts` 根入口导出，零运行时依赖）**：
    - `types.ts`：`GitContext`、`ProjectRecord`、`WorktreeRecord`、`WorktreeView`、`WorktreeCandidateRepo`、`CrossTreeHint`、`WorktreeCreateInput` / `WorktreeSwitchInput` / `WorktreeRemoveInput`、`WorktreeOperation` / `WorktreeOperationReply`。
@@ -124,7 +124,7 @@ Magic 创建并托管的 worktree 统一落于 `<magic.base>/worktrees/<projectI
 
 ### 4.3 SQLite Schema 迁移（v5 → v6）
 
-沿用 [schema.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/data/src/schema.ts#L306-L377) 的 additive 原地迁移规范（保留全部用户数据，不删不重建）：
+沿用 [schema.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/data/src/schema.ts#L306-L377) 的 additive 原地迁移规范（保留全部用户数据，不删不重建）：
 
 1. **新增表 `projects`（最小项目锚点）**：
    ```sql
@@ -247,7 +247,7 @@ export type GitContext = {
 ### 6.1 `WorkspaceService` 不变，`Sandbox` 统一承接活跃执行靶面
 
 - **`WorkspaceService` 保持构造期不可变**：继续锚定 Primary Workspace（`roots()`、`declaredRoots()`、`defaultRoot()`），保护现有权限上下文、会话归属、工作笔记与全量既有测试零回归。
-- **扩展 `Sandbox` 契约端口**（[ports.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/contracts/src/ports.ts#L369-L400)，加可选方法以兼容旧替身）：
+- **扩展 `Sandbox` 契约端口**（[ports.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/contracts/src/ports.ts#L369-L400)，加可选方法以兼容旧替身）：
   ```ts
   activeRoot?(): string
   setActiveRoot?(root: string | null): void
@@ -261,7 +261,7 @@ export type GitContext = {
 ### 6.2 `dispatch.ts` 工具统一基准与「零拦截错位轻提示」
 
 1. **统一相对路径解析**：
-   - 在 [dispatch.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/runtime/tools/src/dispatch.ts#L207-L224) 中，`read` / `write` / `edit` / `ls` / `grep` / `glob` 先查 `ownNote`（工作笔记优先规则不变）；若非工作笔记，则使用 `sandbox.activeRoot?.()` 作为相对路径基准解析为绝对路径（无 `activeRoot` 时回落 `workspace.resolve(path)`，兼容旧单测）。
+   - 在 [dispatch.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/runtime/tools/src/dispatch.ts#L207-L224) 中，`read` / `write` / `edit` / `ls` / `grep` / `glob` 先查 `ownNote`（工作笔记优先规则不变）；若非工作笔记，则使用 `sandbox.activeRoot?.()` 作为相对路径基准解析为绝对路径（无 `activeRoot` 时回落 `workspace.resolve(path)`，兼容旧单测）。
    - 结果：**一旦切入 worktree，文件工具和 `exec` 默认都在新树根下工作；传绝对路径读主仓或其他目录完全畅通**。
 2. **跨树写入错位轻提示（零拦截）**：
    - 仅当会话当前挂载了 worktree（`activeBase !== primaryRoot` 且当前处于 Git 工作树 `W`）时启用；
@@ -316,14 +316,14 @@ export type GitContext = {
 
 ### 7.2 DAG 与多 Agent 协作继承
 
-复用现有 `workRoot(session)`（[lifecycle.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/host/src/manager/lifecycle.ts#L27)）将主会话与协作成员天然视为同一工作占有人：
+复用现有 `workRoot(session)`（[lifecycle.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/host/src/manager/lifecycle.ts#L27)）将主会话与协作成员天然视为同一工作占有人：
 
 1. **成员启动继承**：
    - 在 `lifecycle.ts` 的 `startMember(agent)` 中，查 `workRoot(agent.sessionId)` 对应主会话的 `active_worktree`；若存在且目录有效，将 `activeWorktreeRoot` 一并传给 `ctx.spawn(...)`（以及写入 `ExecutorOptions`），使 DAG worker / delegate 启动即把 `sandbox.activeRoot` 落在协调者当前挂载的 worktree 上。
    - 注意：`agent.workspace` 仍保持 Primary Workspace（满足 `session.ts` 第 138 行的一致性校验），不破坏持久归属与协作恢复。
 2. **协作进行中的切换安全阀**：
    - 当同一个 `workRoot` 下存在**非 retired 且有在途运行或未结委派**的协作成员时，主会话尝试 `worktree_create` / `worktree_switch` / `worktree_leave` / `worktree_remove` 直接返回明确报错：「当前存在运行中/未交付的协作成员（列出成员名），请等待交付或停止后再切换/移除工作树」，防止协调者中途把子 Agent 脚下的工作目录抽走。
-3. **工具权限模板收敛**（[factory.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/assembly/src/agent-assembly/factory.ts#L6-L30)）：
+3. **工具权限模板收敛**（[factory.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/assembly/src/agent-assembly/factory.ts#L6-L30)）：
    - `dag-worker` / `delegate` 默认仅开放只读 `worktree_list`；`worktree_create` / `worktree_switch` / `worktree_leave` / `worktree_remove` 列入 `WORKER_FORBIDDEN_TOOLS`，确保工作树切换权收拢在协调者/主会话。
 
 ### 7.3 恢复与销毁对账（`/resume`）
@@ -364,7 +364,7 @@ Executor 在 `boot()` 加载历史会话时读取 `sessions.active_worktree`：
 
 三端完全共用同一份 `GitContext` 口径，不各自起 `git` 子进程：
 
-1. **终端 TUI 状态行**（[config.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/contracts/src/shared/config.ts#L325)、[status.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/client/shell/src/components/status.ts#L176-L191)、[settings/config.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/client/shell/src/boards/settings/config.ts#L288-L322)）：
+1. **终端 TUI 状态行**（[config.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/contracts/src/shared/config.ts#L325)、[status.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/client/shell/src/components/status.ts#L176-L191)、[settings/config.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/client/shell/src/boards/settings/config.ts#L288-L322)）：
    - `StatusLineCell` 扩为 `'session' | 'model' | 'reasoning' | 'context' | 'workspace' | 'branch'`；
    - `STATUS_LINE_DEFAULT` 调整为 `['session', 'branch', 'model', 'context']`（或置于 `session` 后，随现有从右往左让位规则 `degrade()` 在窄屏下自动裁剪；同步确认并更新相关快照/状态行测试）；
    - `/config → 状态行` 支持勾选用/调整 `branch` 格顺序及实时预览（`statusLinePreview`）；
@@ -373,10 +373,10 @@ Executor 在 `boot()` 加载历史会话时读取 `sessions.active_worktree`：
      - 挂载在 worktree（单仓）：`⑂ feat/work-graph-goal`；
      - 挂载在 worktree（多仓父目录工作区，Primary 非 Git 仓或含多仓）：`⑂ magic-code:feat/work-graph-goal`；
      - Primary 为非 Git 父目录且未挂 worktree：`null` ⇒ **整格省掉**（I7）。
-2. **`/status` 面板**（[shell-status.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/client/shell/src/shell-status.ts#L21-L69)）：
+2. **`/status` 面板**（[shell-status.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/client/shell/src/shell-status.ts#L21-L69)）：
    - 工作区行保持展示 Primary Workspace 全路径；
    - 当 `git !== null` 时紧跟一行展示分支与工作树状态：主仓时 `<repo> · <branch>`；挂载 worktree 时 `worktree · <repo> · <branch> · <activeRoot>`。
-3. **macOS 状态栏面板**（[native.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/contracts/src/conversation/native.ts#L32-L50)、[native-projection.ts](file:///Users/jamie/namespace/github/magic/magic-code/packages/engine/host/src/native-projection.ts#L30-L52)、[NativeWire.swift](file:///Users/jamie/namespace/github/magic/magic-code/apps/macos/MagicCode/Runtime/NativeWire.swift#L85-L140)、[StatusPanel.swift](file:///Users/jamie/namespace/github/magic/magic-code/apps/macos/MagicCode/StatusBar/StatusPanel.swift#L186-L198)）：
+3. **macOS 状态栏面板**（[native.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/contracts/src/conversation/native.ts#L32-L50)、[native-projection.ts](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/packages/engine/host/src/native-projection.ts#L30-L52)、[NativeWire.swift](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/apps/macos/MagicCode/Runtime/NativeWire.swift#L85-L140)、[StatusPanel.swift](https://github.com/EchoJamie/magic-code/blob/91a7d356929f537da836ff4f554b329616a76453/apps/macos/MagicCode/StatusBar/StatusPanel.swift#L186-L198)）：
    - `NativeWork` 新增可选字段 `git?: { readonly branch: string | null; readonly shortSha?: string; readonly repoName: string; readonly isWorktree: boolean; readonly path: string }`（`RunRecord` 在接收到 `git.state` 时内存缓存一份，持久化 fallback 由 `native-projection.ts` 对 `sessions.active_worktree` / `workspace[0]` 读纯 fs `readGitContext` 补齐）；
    - `StatusPanel.swift` 卡片底行 `📁 <project>` 旁增显轻分支标签（如 `⎇ feat/xxx` 或 `⑂ repo · fix/yyy`），同时挂着主线和热修两个会话时无需点进详情或靠截断路径猜测。
 

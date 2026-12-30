@@ -25,6 +25,9 @@ export type ComposerAreaProps = {
   readonly now?: number | null | undefined
   readonly dockOverride?: ReactElement | readonly ReactElement[] | null | undefined
   readonly showEditor?: boolean | undefined
+  readonly hideCollabStrip?: boolean | undefined
+  readonly hideActivityHints?: boolean | undefined
+  readonly hideStatusHints?: boolean | undefined
 }
 
 function toneOf(view: ShellView): ComposerTone {
@@ -48,6 +51,9 @@ export function ComposerArea({
   dockOverride = null,
   showEditor = true,
   commandSpecs,
+  hideCollabStrip = false,
+  hideActivityHints = false,
+  hideStatusHints = false,
 }: ComposerAreaProps & {
   readonly commandSpecs?: readonly { readonly name: string; readonly summary?: string; readonly argHint?: string }[] | undefined
 }) {
@@ -62,8 +68,8 @@ export function ComposerArea({
 
   return (
     <Box flexDirection="column" width={safeWidth} flexShrink={0}>
-      <ContextStrip view={view} columns={safeWidth} />
-      <ActivityBar view={view} columns={safeWidth} now={now} />
+      <ContextStrip view={view} columns={safeWidth} hideCollabStrip={hideCollabStrip} />
+      <ActivityBar view={view} columns={safeWidth} now={now} hideHints={hideActivityHints} />
 
       {/* 两道边用 `border.edge`——比 hairline 亮一档的边界线（线是「面」的替代：与记录区
           的分界靠这两条线本身；hairline 被 markdown 引用/思考块标记共用，不跟着提亮）。 */}
@@ -75,7 +81,7 @@ export function ComposerArea({
           <Box flexDirection="column">
             {view.inputPurpose === 'next' ? (
               <Box paddingX={1}>
-                <Text color={theme.text.muted}>Queued for next turn  Alt+Enter switch</Text>
+                <Text color={theme.text.muted}>Queued for next turn</Text>
               </Box>
             ) : null}
             <TextEditor
@@ -113,6 +119,7 @@ export function ComposerArea({
         branch={branchLabelOf(view.gitState)}
         targetContext={view.targetContext}
         targetStatus={view.targetStatus}
+        hints={hideStatusHints ? [] : undefined}
       />
 
       {activeToast !== null ? (

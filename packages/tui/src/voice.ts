@@ -1,41 +1,21 @@
-/**
- * **说一句话，拿回一句文字**——外壳只往草稿里塞字符，别的一概不管。
- *
- * ## 为什么是一条第子进程
- *
- * 说话转写这件事只有 macOS 的 Speech 框架做得好，而它是 Objective-C／Swift 的
- * 异步 API：采音走 `AVAudioEngine`、转写走 `SFSpeechRecognizer`（端侧）。
- * 把它们搬进 TypeScript 这条路不划算，也没必要——**录一句、吐一行 JSON**，
- * 边界就是 stdout 的行，引擎将来换成别的（whisper.cpp 一类）也不用动外壳。
- *
- * 助手源码在 `voice/magic-voice.swift`，事件格式见那边的头注。
- *
- * ## 二进制从哪来
- *
- * 1. **嵌在 CLI 里**：打包时 `build-components.sh` 编好并签名，落在 `voice/build/magic-voice.bin`，
- *    `bun build --compile` 把它嵌进 `magic-cli`（安装产物仍只有那两个组件）。运行时释放到
- *    数据目录的 `voice/`（文件名带内容指纹）再执行。
- * 2. **源码态**（从仓库直接跑）：没有嵌入件，用 `swiftc` 现编一份到同一个 `voice/`。
- *
- * ## 授权
- *
- * 麦克风与语音识别两项权限归**跑命令的那个终端 App**（系统弹窗里显示的是它），
- * 我们既不能代点、也不做自己的开关。拒绝时助手报 `denied`，这里转成一句能照做的话。
- */
-
+/** 语音助手只在本机启动。默认端侧识别，选择独立服务时助手只录音，由本进程转写。 */
+import { ConfigError, type VoiceConfig } from '@magic/protocol'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync, renameSync, unlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, chmodSync, renameSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { resolveTranscription, transcribe, type VoiceFetch } from './voice-openai.ts'
 
-/** 助手往 stdout 吐的每一行（见 `voice/magic-voice.swift` 头注）。 */
+/** 助手按行发送 JSON，见 voice/main.swift。 */
 type VoiceEvent =
   | { readonly type: 'started' }
   | { readonly type: 'silence' }
+  | { readonly type: 'recorded'; readonly writtenFrames: number; readonly peakRms: number; readonly stopReason: 'silence' | 'manual' | 'max' }
   | { readonly type: 'final'; readonly text: string }
   | { readonly type: 'error'; readonly code: string; readonly message?: string }
 
 export type VoiceHandlers = {
+  readonly onTranscribing?: () => void
   /** 拿到最终文字——**只来一次**。 */
   readonly onFinal: (text: string) => void
   /** 失败：`code` 是助手给的那几个，`message` 是它带的原因（可能没有）。 */
@@ -44,6 +24,8 @@ export type VoiceHandlers = {
 
 export type VoiceRuntimeOptions = {
   readonly directory: string
+  readonly config?: VoiceConfig
+  readonly fetch?: VoiceFetch
   readonly ensureBinary?: (directory: string) => Promise<{ path: string } | { reason: string }>
   readonly spawn?: typeof spawn
 }
@@ -54,31 +36,19 @@ export type VoiceSession = {
   readonly cancel: () => void
 }
 
-/**
- * **嵌在 CLI 里的那份二进制**——打包时编进 `magic-cli`，运行时释放到缓存再执行。
- *
- * 为什么不是「与 CLI 并排放一个文件」：那样安装产物里就多一个可执行文件，
- * 安装、验签、卸载都得为它再添一条账。这里把它当成 CLI 的一部分：**只有 `magic-cli` 一个产物**。
- *
- * 为什么仍然要落地再跑：Bun 的单文件里，嵌入的文件是 `/$bunfs/...` 这样的**虚拟路径**，
- * `posix_spawn` 不认它（实测 ENOENT）。所以读出来写到数据目录，再从那条真路径起进程。
- * 落地的是一份**已经签过名的**可执行文件——签名在 Mach-O 里，复制不会掉，TCC 认的正是它。
- *
- * 文件名带内容指纹：换了版本就换一份，不覆盖正在跑的那条进程。
- */
-async function materializeEmbedded(directory: string): Promise<{ path: string } | null> {
-  let embedded: string
+const sources = ['main.swift', 'Hotkey.swift'].map((name) => join(import.meta.dir, '..', 'voice', name))
+const plist = join(import.meta.dir, '..', 'voice', 'Info.plist')
+
+/** Bun 的虚拟路径不能直接 spawn，按内容指纹释放已签名的助手。 */
+async function materializeEmbedded(directory: string, newest: number): Promise<{ path: string } | null> {
+  let bytes: Buffer
   try {
     const module = (await import('../voice/build/magic-voice.bin', { with: { type: 'file' } })) as { default: string }
-    embedded = module.default
-  } catch {
-    // 源码态（没打包）：没有嵌入件，交给下面现编那条路。
-    return null
-  }
-  if (!existsSync(embedded)) return null
-
-  let bytes: Buffer
-  try { bytes = readFileSync(embedded) } catch { return null }
+    const embedded = module.default
+    // 源码态可能留有上次打包的旧助手，不能让它忽略新的录音参数。
+    if (!embedded.startsWith('/$bunfs/') && statSync(embedded).mtimeMs < newest) return null
+    bytes = readFileSync(embedded)
+  } catch { return null }
   // 空文件是**占位**（仓库里没有编好的那份）：当没有。
   if (bytes.length === 0) return null
 
@@ -91,63 +61,88 @@ async function materializeEmbedded(directory: string): Promise<{ path: string } 
       chmodSync(temp, 0o755)
       renameSync(temp, path)
     } catch (error) {
-      try { unlinkSync(temp) } catch { /* ignore cleanup failure */ }
+      removeFile(temp)
       throw error
     }
   }
   return { path }
 }
 
-/**
- * 源码态那条路：用 `swiftc` 现编一份到缓存。
- *
- * 只在**没打包**（从仓库直接跑）时用得上——装好的包里 CLI 自带编好的那一份。
- */
-async function compileFromSource(directory: string): Promise<{ path: string } | { reason: string }> {
-  const sources = [
-    join(import.meta.dir, '..', 'voice', 'main.swift'),
-    join(import.meta.dir, '..', 'voice', 'Hotkey.swift'),
-  ]
-  const plist = join(import.meta.dir, '..', 'voice', 'Info.plist')
-  const cached = join(directory, 'magic-voice')
-  const newest = Math.max(0, ...sources.map((one) => (existsSync(one) ? statSync(one).mtimeMs : 0)))
-  const fresh = existsSync(cached) && newest > 0 && statSync(cached).mtimeMs >= newest
-  if (fresh) return { path: cached }
-  if (newest === 0) return { reason: '本机没有可用的语音助手（既没有嵌在 CLI 里的，也找不到源码）。' }
+type Binary = { path: string } | { reason: string }
 
-  mkdirSync(dirname(cached), { recursive: true })
+async function prepareBinary(directory: string): Promise<Binary> {
+  const mtime = (file: string) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0
+  const plistTime = mtime(plist)
+  const newest = Math.max(...sources.map(mtime), plistTime)
+  const embedded = await materializeEmbedded(directory, newest)
+  if (embedded) return embedded
+  const cached = join(directory, 'magic-voice')
+  if (newest === 0) return { reason: '本机没有可用的语音助手（既没有嵌在 CLI 里的，也找不到源码）。' }
+  if (mtime(cached) >= newest) return { path: cached }
+
+  mkdirSync(directory, { recursive: true })
+  const temp = join(directory, `.magic-voice-${randomUUID()}.tmp`)
   const built = await new Promise<{ ok: true } | { ok: false; reason: string }>((resolve) => {
-    const child = spawn('swiftc', ['-O', ...sources, '-o', cached, ...(existsSync(plist) ? ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', plist] : [])], { stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn('swiftc', ['-O', ...sources, '-o', temp, ...(plistTime ? ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', plist] : [])], { stdio: ['ignore', 'ignore', 'pipe'] })
     let stderr = ''
     child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
     child.on('error', (error) => resolve({ ok: false, reason: error.message }))
-    child.on('close', (code) => { resolve(code === 0 && existsSync(cached) ? { ok: true } : { ok: false, reason: stderr.trim() || `swiftc 退出码 ${String(code)}` }) })
+    child.on('close', (code) => { resolve(code === 0 ? { ok: true } : { ok: false, reason: stderr.trim() || `swiftc 退出码 ${String(code)}` }) })
   })
-  if (!built.ok) return { reason: `编不出语音助手：${built.reason}` }
-  return { path: cached }
+  try {
+    if (!built.ok) return { reason: `编不出语音助手：${built.reason}` }
+    renameSync(temp, cached)
+    return { path: cached }
+  } finally {
+    removeFile(temp)
+  }
 }
 
-/** 拿到可用二进制；拿不到就返回原因（**不抛**，由调用方那句话去说）。 */
-async function ensureBinary(directory: string): Promise<{ path: string } | { reason: string }> {
-  return (await materializeEmbedded(directory)) ?? (await compileFromSource(directory))
+const preparing = new Map<string, Promise<Binary>>()
+
+function ensureBinary(directory: string): Promise<Binary> {
+  const active = preparing.get(directory)
+  if (active) return active
+  const prepared = prepareBinary(directory).finally(() => { preparing.delete(directory) })
+  preparing.set(directory, prepared)
+  return prepared
 }
 
-/**
- * **听「右 ⌥ 单独按一下」**——起一条常驻助手，每次命中回调一次。
- *
- * 为什么不走终端：终端默认编码里没有裸修饰键，要它上报就得开 kitty 的 report-all，
- * 而那个位会把输入法组字的键也送进来（空格不选候选）。改成**本机只读监听**：
- * `CGEvent.tapCreate(.listenOnly)` 只看不改、不吞键，也不记录输入内容。
- *
- * ⚠️ **这一侧听见的是「整台机器」**：同一下右 ⌥ 会被**每个** Magic 窗口的监听听到。
- * 助手把一次轻点报成**两半**（`down` / `up`），配对与「哪一屏拿焦点」都归外壳判
- * （见 `focus.ts`）——这里只如实转手，不做判断。
- *
- * 首次启用要「输入监控」权限（系统设置 › 隐私与安全性 › 输入监控）；没有权限时
- * 助手起不来、打印一行错误就退出——这一版先不把它接进界面提示。
- *
- * 返回退订函数（TUI 收摊时调，助手随之结束）。
- */
+function removeFile(path: string): void {
+  try { unlinkSync(path) } catch { /* 已移除或等待下次录音清理。 */ }
+}
+
+function newRecording(directory: string): string {
+  const tmp = join(directory, 'tmp')
+  mkdirSync(tmp, { recursive: true, mode: 0o700 })
+  chmodSync(tmp, 0o700)
+  const cutoff = Date.now() - 3_600_000
+  for (const name of readdirSync(tmp)) {
+    const match = /^voice-([1-9]\d*)-[0-9a-f-]{36}\.wav$/.exec(name)
+    if (!match) continue
+    const path = join(tmp, name)
+    try {
+      if (statSync(path).mtimeMs < cutoff) removeFile(path)
+      else process.kill(Number(match[1]), 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') removeFile(path)
+    }
+  }
+  return join(tmp, `voice-${process.pid}-${randomUUID()}.wav`)
+}
+
+function readLines(child: ChildProcessWithoutNullStreams, receive: (line: string) => void) {
+  let buffer = ''
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk: string) => {
+    const lines = (buffer + chunk).split('\n')
+    buffer = lines.pop()!
+    for (const line of lines) receive(line)
+  })
+  child.stdout.on('end', () => { if (buffer) receive(buffer) })
+}
+
+/** 监听只上报按下与松开。焦点判断归外壳，同一轻点只能触发一个 Magic 窗口。 */
 export function startVoiceHotkey(onTap: (phase: 'down' | 'up') => void, options: VoiceRuntimeOptions): () => void {
   const resolveBinary = options.ensureBinary ?? ensureBinary
   const spawnProcess = options.spawn ?? spawn
@@ -160,27 +155,16 @@ export function startVoiceHotkey(onTap: (phase: 'down' | 'up') => void, options:
     if (stopped) return
     const started = spawnProcess(binary.path, ['--listen'], { stdio: ['pipe', 'pipe', 'pipe'] })
     child = started
+    started.stdin.on('error', () => {})
     started.on('error', () => {
       // Spawn failures (e.g. ENOENT / EACCES) must not emit an unhandled 'error' crashing the TUI.
       if (child === started) child = null
     })
-    let buffer = ''
-    started.stdout.setEncoding('utf8')
-    started.stdout.on('data', (chunk: string) => {
-      buffer += chunk
-      let newline = buffer.indexOf('\n')
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).trim()
-        buffer = buffer.slice(newline + 1)
-        newline = buffer.indexOf('\n')
-        if (!line.includes('"hotkey"')) continue
-        // 老助手只报「按完了」（没有 `phase`）：当松开那一半转手——配对规则见 `focus.ts`。
-        onTap(/"phase"\s*:\s*"down"/.test(line) ? 'down' : 'up')
-      }
+    readLines(started, (line) => {
+      if (line.includes('"hotkey"')) onTap(/"phase"\s*:\s*"down"/.test(line) ? 'down' : 'up')
     })
-    // stderr 只留作诊断：界面这一版不展示（见上面那条注）。
     started.stderr.resume()
-  })()
+  })().catch(() => { /* 监听不可用时不影响键盘输入。 */ })
 
   return () => {
     stopped = true
@@ -197,74 +181,99 @@ export function startVoice(handlers: VoiceHandlers, options: VoiceRuntimeOptions
   const resolveBinary = options.ensureBinary ?? ensureBinary
   const spawnProcess = options.spawn ?? spawn
   let child: ChildProcessWithoutNullStreams | null = null
-  let cancelled = false
+  const controller = new AbortController()
+  let wav: string | undefined
   let stopRequested = false
   let settled = false
+  let recorded = false
 
+  const cleanup = () => { if (wav) removeFile(wav) }
   const settle = (run: () => void): void => {
-    if (settled || cancelled) return
+    if (settled) return
     settled = true
+    cleanup()
     run()
   }
 
   void (async () => {
+    const target = options.config?.backend === 'openai'
+      ? resolveTranscription(options.config.openai, process.env)
+      : undefined
     const binary = await resolveBinary(options.directory)
-    if (cancelled) return
-    if (stopRequested) {
-      settle(() => { handlers.onFinal('') })
-      return
-    }
-    if ('reason' in binary) {
-      settle(() => { handlers.onError('unavailable', binary.reason) })
-      return
-    }
+    if (settled) return
+    if (stopRequested) return settle(() => handlers.onFinal(''))
+    if ('reason' in binary) return settle(() => handlers.onError('unavailable', binary.reason))
 
-    const started = spawnProcess(binary.path, [], { stdio: ['pipe', 'pipe', 'pipe'] })
+    if (target) wav = newRecording(options.directory)
+    const started = spawnProcess(binary.path, wav ? ['--record', wav] : [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
     child = started
-    started.on('error', (error) => {
-      settle(() => { handlers.onError('spawn', error.message) })
-    })
-    let buffer = ''
-    let stderr = ''
+    started.stdin.on('error', () => {}) // stop 与助手退出并发时可能 EPIPE。
+    started.on('error', (error) => settle(() => handlers.onError('spawn', error.message)))
 
-    started.stdout.setEncoding('utf8')
-    started.stdout.on('data', (chunk: string) => {
-      buffer += chunk
-      let newline = buffer.indexOf('\n')
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).trim()
-        buffer = buffer.slice(newline + 1)
-        newline = buffer.indexOf('\n')
-        if (line === '') continue
-        let event: VoiceEvent
-        try {
-          event = JSON.parse(line) as VoiceEvent
-        } catch {
-          continue
-        }
-        if (event.type === 'final') settle(() => { handlers.onFinal(event.text) })
-        else if (event.type === 'error') settle(() => { handlers.onError(event.code, event.message) })
+    const receive = (line: string) => {
+      if (settled || recorded || !line) return
+      let event: VoiceEvent
+      try { event = JSON.parse(line) as VoiceEvent } catch { return }
+      if (event?.type === 'error') return settle(() => handlers.onError(event.code, event.message))
+      if (event?.type === 'silence') return handlers.onTranscribing?.()
+      if (event?.type === 'final' && !target) return settle(() => handlers.onFinal(event.text))
+      if (event?.type !== 'recorded' || !target || !wav) return
+      recorded = true
+      handlers.onTranscribing?.()
+      if (settled) return
+      // 低增益的轻声仍可手动送转写，数字静音不上传，以免模型凭空生成文字。
+      if (event.writtenFrames <= 0 || event.peakRms < 0.001) {
+        return settle(() => {
+          if (event.stopReason === 'manual' && event.peakRms === 0) handlers.onError('muted')
+          else handlers.onFinal('')
+        })
       }
-    })
+
+      let audio: Blob
+      try {
+        const size = statSync(wav).size
+        if (size <= 44 || size > 25 * 1024 * 1024) return settle(() => handlers.onError('record'))
+        audio = new Blob([readFileSync(wav)], { type: 'audio/wav' })
+        unlinkSync(wav)
+        wav = undefined
+      } catch {
+        return settle(() => handlers.onError('record'))
+      }
+      void transcribe(target, audio, controller, options.fetch).then(
+        (text) => settle(() => handlers.onFinal(text)),
+        (error: Error) => settle(() => handlers.onError('asr', error.message)),
+      )
+    }
+
+    readLines(started, receive)
+    let stderr = ''
     started.stderr.setEncoding('utf8')
     started.stderr.on('data', (chunk: string) => { stderr += chunk })
     started.on('close', () => {
-      // 没拿到终局就退了：说清楚是这条进程没了，不假装「没听见」。
-      settle(() => {
-        handlers.onError('exited', stderr.trim() === '' ? undefined : stderr.trim())
-      })
+      child = null
+      // 助手录完即退出，此时 HTTP 请求可能仍在进行。
+      if (settled) cleanup()
+      else if (!recorded) settle(() => handlers.onError('exited', stderr.trim() || undefined))
     })
-  })()
+  })().catch((error) => {
+    settle(() => {
+      if (error instanceof ConfigError) handlers.onError('asr', error.message)
+      else handlers.onError('unavailable', '无法准备语音助手或临时录音目录，请检查本机权限。')
+    })
+  })
 
   return {
     stop: () => {
       stopRequested = true
-      // 收尾但照常转写：助手读到这一行就结束采音、等最终结果；尚未启动时由 ensureBinary 决议后直接收束。
       try { child?.stdin.write('stop\n') } catch { /* 已经退了 */ }
     },
     cancel: () => {
-      cancelled = true
+      settled = true
+      controller.abort()
       try { child?.kill('SIGTERM') } catch { /* 已经退了 */ }
+      cleanup()
     },
   }
 }

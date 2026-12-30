@@ -111,6 +111,13 @@ export function modelCatalogRows(reader: ModelCatalogReader): readonly ModelCata
   })
 }
 
+export function tierForModel(models: MagicConfig['models'], provider: string, model: string, defaultTier: MagicConfig['defaultTier']) {
+  return (['cantrip', 'spell', 'arcane'] as const).find(tier => {
+    const ref = models?.[tier]
+    return ref?.provider === provider && ref.model === model
+  }) ?? defaultTier ?? 'cantrip'
+}
+
 export function modelCatalog(reader: ModelCatalogReader, configuredModels?: NonNullable<MagicConfig['models']>): EventDataOf['model.catalog'] {
   const current = reader.current
   const budget = current === undefined ? undefined : reader.inputBudget(current.provider, current.model)
@@ -183,10 +190,7 @@ export async function query(command: Command, context: ObservationContext): Prom
     const reader = await readModelCatalog(loaded, context.magic, context.selection, context.switch, now, undefined, context.env)
     if (command.type !== 'model.list') return stamp('provider.catalog', { ...providerCatalog(reader), stamp: loaded.stamp })
     const data = modelCatalog(reader, loaded.config.models)
-    // **会话事实优先**：`sessions.model` 是这条会话最近一次真实调用的落账（真源是
-    // 「真跑过的那一次」，与状态行哲学同一条）——resume 后管理者的自答据此报**会话真实
-    // 模型**（状态栏开屏即正确），而非连接级/配置级档位。protocol/endpoint 按记录的
-    // 供应商现解析；档位沿用现算值（记录不存档位——档位是选择路径，不是会话事实）。
+    // 沿用会话实际选择，仅旧记录缺少档位时才从当前映射推断。
     const saved = context.session == null
       ? undefined
       : (await context.store.listSessions({ ids: [context.session] }))[0]
@@ -204,7 +208,7 @@ export async function query(command: Command, context: ObservationContext): Prom
             endpoint: resolved.baseURL,
             provider: saved.modelProvider,
             model: saved.model,
-            choice: data.current?.choice ?? loaded.config.defaultTier ?? 'spell',
+            choice: saved.modelChoice ?? tierForModel(loaded.config.models, saved.modelProvider, saved.model, loaded.config.defaultTier),
             ...(data.current?.reasoning === undefined ? {} : { reasoning: data.current.reasoning }),
           },
         })
@@ -235,7 +239,7 @@ export async function query(command: Command, context: ObservationContext): Prom
   const saved =
     context.session == null
       ? undefined
-      : (await context.store.listSessions()).find((row) => row.id === context.session)?.workspace
+      : (await context.store.listSessions({ ids: [context.session] }))[0]?.workspace
   const primaryRoots = saved ?? workspaceOf(loaded, context.cwd, context.explicitWorkspace, context.coding).roots()
   const workspace =
     activeWorktreeRoot !== undefined

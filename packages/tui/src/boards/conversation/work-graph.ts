@@ -1,13 +1,11 @@
 import type {
   BoardMessage,
-  BoardTask,
   CollaborationMemberView,
   CollaborationUsage,
   CollaborationView,
   SessionId,
 } from '@magic/protocol'
 import { sanitizeForDisplay } from '@magic/protocol'
-import { MARKS } from './marks.ts'
 import type { PickerRow, ShellStatus, ShellView } from '../../view.ts'
 
 const clean = (text: string): string => sanitizeForDisplay(text).replace(/\s+/g, ' ').trim()
@@ -33,13 +31,6 @@ export const collaborationRow = (
   ...(tone === undefined ? {} : { tone }),
 })
 
-export function workTabs(selected: 'background' | 'collaboration'): readonly { readonly label: string; readonly active: boolean }[] {
-  return [
-    { label: '协作看板', active: selected === 'collaboration' },
-    { label: '后台命令', active: selected === 'background' },
-  ]
-}
-
 export function memberState(member: CollaborationMemberView): string {
   const m = member.member
   if (m.lastError !== undefined) {
@@ -53,27 +44,6 @@ export function memberState(member: CollaborationMemberView): string {
   if (member.runtime?.backgroundWaiting) return '等待后台结果'
   if (m.state === 'stopped') return '已停止'
   return '空闲'
-}
-
-function memberMark(member: CollaborationMemberView): string {
-  const m = member.member
-  if (m.lastError !== undefined) return MARKS.error
-  const merged = member.merged.state
-  if (merged === 'stopping' || merged === 'running' || m.state === 'working') return MARKS.dot
-  if (merged === 'waiting' || m.state === 'waiting') return MARKS.ring
-  if (merged === 'unknown') return MARKS.unknown
-  if (m.state === 'stopped') return MARKS.warn
-  return MARKS.idle
-}
-
-function memberTone(member: CollaborationMemberView): 'run' | 'wait' | 'danger' | 'idle' {
-  const m = member.member
-  if (m.lastError !== undefined) return 'danger'
-  const merged = member.merged.state
-  if (merged === 'stopping' || merged === 'running' || m.state === 'working') return 'run'
-  if (merged === 'waiting' || m.state === 'waiting') return 'wait'
-  if (merged === 'unknown') return 'danger'
-  return 'idle'
 }
 
 function memberBadges(member: CollaborationMemberView): string {
@@ -163,70 +133,6 @@ export function collaborationSummaryText(
   ].filter(Boolean)
 
   return parts.length === 0 ? undefined : clean(parts.join(' · '))
-}
-
-export function graphRows(snapshot: CollaborationView): readonly PickerRow[] {
-  const tasks: readonly BoardTask[] = snapshot.tasks ?? []
-  if (tasks.length === 0) return []
-  const byId = new Map(tasks.map(t => [t.id, t] as const))
-  return tasks.map(task => {
-    const deps = task.dependsOn.filter(dep => byId.get(dep)?.status !== 'done')
-    const mark = task.status === 'done' ? MARKS.ok : task.status === 'in_progress' ? MARKS.dot : deps.length > 0 ? MARKS.idle : MARKS.ring
-    const tone = task.status === 'done' ? 'idle' as const : task.status === 'in_progress' ? 'run' as const : 'wait' as const
-    const owner = task.owner === undefined ? '' : ` · @${task.owner}`
-    const depText = deps.length > 0 ? `（待前置：${deps.join('、')}）` : ''
-    return {
-      ...collaborationRow(`task:${task.id}`, `${task.id} · ${task.title}${depText}`, owner.replace(/^ · /, ''), tone),
-      group: '任务看板',
-      mark,
-    }
-  })
-}
-
-export function memberRows(snapshot: CollaborationView, currentSession?: SessionId | null): readonly PickerRow[] {
-  const priority = (m: CollaborationMemberView): number => {
-    if (m.member.lastError !== undefined) return 0
-    if (m.member.state === 'working') return 1
-    if (m.member.state === 'waiting') return 2
-    return 3
-  }
-
-  const members = snapshot.members
-    .filter(one => one.member.sessionId !== currentSession && one.member.name !== 'coordinator')
-    .slice()
-    .sort((a, b) => priority(a) - priority(b) || a.member.name.localeCompare(b.member.name))
-    .map(one => {
-      const state = memberState(one)
-      const badges = memberBadges(one)
-      return {
-        value: one.member.sessionId,
-        label: `@${one.member.name} · ${state}`,
-        meta: badges,
-        current: false,
-        oneLine: true,
-        mark: memberMark(one),
-        tone: memberTone(one),
-        group: '成员',
-      } satisfies PickerRow
-    })
-
-  const boardMsgs = snapshot.messages.slice(-8).map(msg => {
-    const mentions = msg.mentions.length > 0 ? ` → ${msg.mentions.map(m => `@${m}`).join(' ')}` : ''
-    const preview = clean(msg.content)
-    const clipped = preview.length > 64 ? `${preview.slice(0, 64)}…` : preview
-    return {
-      value: `msg:${msg.seq}`,
-      label: `#${msg.seq} @${msg.sender}${mentions}: ${clipped}`,
-      meta: '',
-      current: false,
-      oneLine: true,
-      mark: MARKS.idle,
-      tone: 'idle' as const,
-      group: '看板消息',
-    } satisfies PickerRow
-  })
-
-  return [...members, ...boardMsgs]
 }
 
 export function messageRows(

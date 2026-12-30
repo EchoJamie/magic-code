@@ -3,9 +3,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 OUTPUT="$ROOT/.artifacts/macos"
-mkdir -p "$OUTPUT"
-# Native contract and true Process tests require the signed component payloads.
-if [[ ! -x "$OUTPUT/Magic Code.app/Contents/Helpers/magic-engine" ]]; then bash scripts/macos/build.sh; fi
+if [[ $# == 0 ]]; then exec bash scripts/macos/build.sh --check; fi
+export TEST_RUNNER_MAGIC_NATIVE_TEST_APP="$1"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+swift test --package-path apps/apple/MagicKit --scratch-path "$OUTPUT/MagicKit"
 TEMP="$(mktemp -d "$OUTPUT/native-check.XXXXXX")"
 LEAK_SNAP="$TEMP/leak-before.json"
 python3 -B scripts/macos/verify.py --snapshot "$LEAK_SNAP" --scope "$ROOT"
@@ -22,8 +23,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" xcodebuild \
-  -project apps/macos/MagicCode.xcodeproj -scheme MagicCode -configuration Debug \
+xcodebuild \
+  -project apps/apple/MagicCode.xcodeproj -scheme MagicCode -configuration Debug \
   -derivedDataPath "$OUTPUT/DerivedData" -destination 'platform=macOS,arch=arm64' \
   -parallel-testing-enabled NO -resultBundlePath "$TEMP/NativeTests.xcresult" test CODE_SIGNING_ALLOWED=NO \
   > "$TEMP/xcode-test.log" 2>&1 || { tail -120 "$TEMP/xcode-test.log"; exit 1; }

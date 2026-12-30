@@ -3,6 +3,7 @@
  */
 import { expect, test } from 'bun:test'
 import {
+  NATIVE_PROTOCOL,
   TRANSIENT_EVENT_KINDS,
   WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
   WIRE_MESSAGE_BUDGET_BYTES,
@@ -54,7 +55,7 @@ test('RunWire 在线启动可选字段与已退役字段清理校验', () => {
   const hello: import('../src/scheduling/run-wire.ts').ClientToManager = {
     t: 'hello',
     role: 'client',
-    protocol: 4,
+    protocol: NATIVE_PROTOCOL,
     version: '0.2.0',
     source: '/helper',
     cwd: '/tmp/proj',

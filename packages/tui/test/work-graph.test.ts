@@ -9,11 +9,9 @@ import {
   collaborationStatus,
   collaborationSummaryText,
   currentMember,
-  graphRows,
-  memberRows,
   memberState,
-  workTabs,
 } from '../src/boards/conversation/work-graph.ts'
+import { buildCollabModel, buildPsTabs } from '../src/boards/conversation/work-graph-model.ts'
 import { displayWidth } from '../src/components/lines.ts'
 import { createSpyTransport } from './fakes.ts'
 import { event } from './events.ts'
@@ -70,7 +68,7 @@ export function collaborationStage(options: Omit<ShellOptions, 'magicBase'> = {}
     for (let i = 0; i < (index - dock.picker.selected + dock.picker.rows.length) % dock.picker.rows.length; i++) key('down')
     key('enter')
   }
-  const enter = (member = 'member') => { key('tab'); pick(member) }
+  const enter = () => { key('tab'); pick('task:t1') }
   return {
     spy,
     shell,
@@ -117,26 +115,21 @@ test('协调者退出不影响成员态势；worker lastError 仅在成员状态
   const worker = withError.members.find(one => one.member.name === 'worker')!
   expect(memberState(worker)).toBe('等待中：quota exceeded')
   expect(collaborationSummaryText({ collaboration: withError, sessionId: 'origin' })).toContain('告警：@worker')
-  const row = memberRows(withError, 'origin').find(r => r.value === 'member')
-  expect(row?.tone).toBe('danger')
-  expect(row?.mark).toBe('▲')
+  const model = buildCollabModel(withError, 'origin')
+  const workerEntry = model.entries.find((e) => e.kind === 'task' && e.task.id === 't1')
+  expect(workerEntry?.kind === 'task' && workerEntry.visual.tone).toBe('danger')
+  expect(workerEntry?.kind === 'task' && workerEntry.visual.mark).toBe('×')
   // 系统错误不进入看板消息列表
   expect(withError.messages.some(m => m.content.includes('quota exceeded'))).toBe(false)
 })
 
-test('协作列表排除当前会话，展示成员、任务看板与 @mention 消息', () => {
+test('协作列表排除当前会话，融合任务与绑定成员，零重复行', () => {
   const app = collaborationStage()
   app.key('tab')
   const dock = app.view().dock
   if (dock.kind !== 'picker') throw new Error('没有协作列表')
   expect(dock.picker.rows.some(row => row.value === 'origin')).toBe(false)
-  const worker = dock.picker.rows.find(row => row.value === 'member')
-  expect(worker?.label).toContain('@worker')
-  expect(worker?.label).toContain('检查回调兼容')
-  expect(worker?.mark).toBe('●')
-  expect(worker?.meta).toContain('worktree')
-  expect(dock.picker.rows.some(row => row.value === 'task:t1')).toBe(true)
-  expect(dock.picker.rows.some(row => row.value === 'msg:1')).toBe(true)
+  expect(dock.picker.rows.map(row => row.value)).toEqual(['task:t1', 'task:t2'])
 })
 
 test('Enter 进入子会话：历史分片隔离，board 消息内联展开，草稿独立', () => {
@@ -153,7 +146,7 @@ test('Enter 进入子会话：历史分片隔离，board 消息内联展开，�
 
   app.text('只复核这部分')
   app.key('tab')
-  app.pick('whole')
+  app.pick('return:origin')
   expect(app.view().sessionId).toBe('origin')
   expect(app.view().draft).toBe('整体草稿')
 })
@@ -179,11 +172,11 @@ test('协作列表不包含已退役的 constraints / default-model / stop-work 
   const dock = app.view().dock
   if (dock.kind !== 'picker') throw new Error('没有协作列表')
   const values = dock.picker.rows.map(row => row.value)
-  expect(values).toEqual(expect.arrayContaining(['member', 'whole', 'task:t1', 'task:t2']))
-  for (const gone of ['constraints', 'default-model', 'records', 'discussions', 'stop-member', 'stop-work']) {
+  expect(values).toEqual(['task:t1', 'task:t2'])
+  for (const gone of ['constraints', 'default-model', 'records', 'discussions', 'stop-member', 'stop-work', 'whole']) {
     expect(values).not.toContain(gone)
   }
-  app.pick('member')
+  app.pick('task:t1')
   expect(app.view().sessionId).toBe('member')
   expect(app.view().dock.kind).toBe('input')
 })
@@ -196,7 +189,7 @@ test('子会话输入发给当前成员，入口输入只发给协调者且不�
   expect(app.spy.commands.at(-1)).toMatchObject({ type: 'collaboration.input', member: 'member', input: { text: '子会话里的一句' } })
   expect(app.spy.commands.at(-1)).not.toHaveProperty('shared')
 
-  app.key('tab'); app.pick('whole')
+  app.key('tab'); app.pick('return:origin')
   expect(app.view().sessionId).toBe('origin')
   app.text('入口的一句')
   app.key('enter')
@@ -281,39 +274,44 @@ test('面板式：页签反白、无分隔线，dockHeightOf 与实屏一致', a
   const rows = 30
   const frame = await show([view], { columns, rows })
   const dock = frame.dock
-  const tabLine = dock.find((line) => line.text.includes('协作看板') && line.text.includes('后台命令'))
+  const tabLine = dock.find((line) => line.text.includes('协作') && line.text.includes('看板') && line.text.includes('后台'))
   expect(tabLine).toBeDefined()
   const tabs = frame.cellsOf(tabLine!.row)
   const columnOf = (part: string) => displayWidth(tabLine!.text.slice(0, tabLine!.text.indexOf(part)))
-  expect(tabs[columnOf('协作看板')]?.bg).toBe('#eef2f7')
-  expect(tabs[columnOf('后台命令')]?.bg).toBe(null)
+  expect(tabs[columnOf('协作')]?.bg).toBe('#eef2f7')
+  expect(tabs[columnOf('看板')]?.bg).toBe(null)
+  expect(tabs[columnOf('后台')]?.bg).toBe(null)
   expect(dock.slice(dock.indexOf(tabLine!)).some((line) => line.text.includes('──'))).toBe(false)
   expect(dock.length).toBe(dockHeightOf(view, columns, rows))
 })
 
-test('Tab 切换协作看板与后台命令两页', () => {
+test('Tab 切换协作 / 看板 / 后台三页', () => {
   const stage = collaborationStage()
   stage.key('tab')
-  const before = stage.view().dock
-  if (before.kind !== 'picker') throw new Error('协作那一屏没打开')
-  expect(before.picker.tabs).toEqual(workTabs('collaboration'))
+  const first = stage.view().dock
+  if (first.kind !== 'picker') throw new Error('协作那一屏没打开')
+  expect(first.picker.source).toBe('collaboration')
+  expect(first.picker.tabs?.map(t => t.label)).toEqual(
+    buildPsTabs(collaborationFixture, undefined).map(t => t.count !== undefined ? `${t.label} (${t.count})` : t.label),
+  )
 
   stage.key('tab')
-  const after = stage.view().dock
-  if (after.kind !== 'picker') throw new Error('后台那一屏没打开')
-  expect(after.picker.tabs).toEqual(workTabs('background'))
+  const second = stage.view().dock
+  if (second.kind !== 'picker') throw new Error('看板那一屏没打开')
+  expect(second.picker.source).toBe('collaboration-board')
+
+  stage.key('tab')
+  const third = stage.view().dock
+  if (third.kind !== 'picker') throw new Error('后台那一屏没打开')
+  expect(third.picker.source).toBe('background')
 })
 
-describe('graphRows 与 token 摘要', () => {
-  test('graphRows 投影看板任务 DAG 与依赖状态', () => {
+describe('collaborationSummaryText token 摘要', () => {
+  test('摘要包含 token 合计', () => {
     const withUsage: CollaborationView = {
       ...collaborationFixture,
       usage: { calls: 3, reportedCalls: 3, inputTokens: 2000, outputTokens: 1000, totalTokens: 3000 },
     }
     expect(collaborationSummaryText({ collaboration: withUsage, sessionId: 'origin' })).toContain('3k tok')
-    const rows = graphRows(withUsage)
-    expect(rows).toHaveLength(2)
-    expect(rows[0]!.label).toContain('t1 · 回调校验')
-    expect(rows[1]!.label).toContain('待前置：t1')
   })
 })

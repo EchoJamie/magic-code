@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@magic/agent-core": "workspace:*",
+    "@magic/content": "workspace:*",
     "@magic/protocol": "workspace:*"
   }
 }

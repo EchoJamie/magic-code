@@ -330,12 +330,8 @@ describe('判据 1 · 落取回环', () => {
       // **两形各归各位**：图片那一份与技能那一份都原样回来（次序即写入序）
       expect(back.map((entry) => entry.payload)).toEqual([image, material])
 
-      // `assistant` 那一格**开**了——但开的是**一格**，不是「随便什么都能放」。
-      //
-      // 由头：DeepSeek 的思考模式在带 tools 时要求把历史轮的 `reasoning_content`
-      // 原样回传（不回则 400）——那份思考**确实是重放真源**，故它在表里该有位置。
-      // 思考回传与知识来源独立保存，不为知识元数据补造 reasoning。
-      const reasoning = { reasoning: '先看清路径再动手' }
+      // 思考耗时供客户端展示，协议状态仅供同源模型回传。
+      const reasoning = { reasoning: '先看清路径再动手', reasoningMs: 2100 }
       records.appendEntry({ kind: 'assistant', content: { text: '看完了' }, at, payload: reasoning })
       const protocolReasoning: AssistantPayload = { reasoning: '', reasoningState: {
         provider: 'local', model: 'm', protocol: 'responses', endpoint: 'http://localhost:9000/api',

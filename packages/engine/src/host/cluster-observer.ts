@@ -23,6 +23,7 @@ import {
   setClusterListen,
   setClusterPeerEnabled,
   updateClusterPeerEndpoint,
+  updateCompanionPairing,
 } from '../state/index.ts'
 import { readEngineState } from './engine-state.ts'
 import { componentDirectory, componentSource, readComponents, selectedParent } from './components.ts'
@@ -331,6 +332,9 @@ export async function applyOfflineClusterAction(
   const current = () => readOfflineClusterProjection(magic).projection
 
   switch (action.type) {
+    case 'companion.issue':
+    case 'companion.revoke':
+      return { ...await updateCompanionPairing(magic, action), projection: current() }
     case 'listen.set': {
       const res = await setClusterListen(magic, {
         enabled: action.enabled,

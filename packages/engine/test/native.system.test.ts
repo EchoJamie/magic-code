@@ -3,8 +3,8 @@
  * Swift 记忆与来源分页、大记录裁剪、needs-you/notice 协调、并发治理同步、会话在场态与读写安全。
  */
 
-import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createWorkingNotes, PREVIEW_LIMIT } from '@magic/agent-core'
@@ -27,6 +27,7 @@ import {
   type Wire,
 } from '@magic/protocol'
 import {
+  connectClusterObserver,
   createNativeServer,
   createRecordsStore,
   linkOf,
@@ -39,19 +40,62 @@ import {
   type Link,
   type Manager,
 } from '../src/index.ts'
-import { connectManager, localLinks, waitUntil, type ManagerClient } from './support/runtime.ts'
+import { defaultClusterNetworkFile, networkFilePathOf } from '../src/state/index.ts'
+import { legacyEd25519 } from './support/legacy-node.ts'
+import { createControllableLauncher, createTempMagic, runCleanups, type CleanupStack } from './support/cluster.ts'
+import { connectManager, localLinks, reservePort, waitUntil, type ManagerClient } from './support/runtime.ts'
 
-describe('Native 记忆读取、分页与大历史传输预算', () => {
+async function compileHarness(root: string) {
+  const repository = resolve(import.meta.dir, '../../..')
+  const apple = join(repository, 'apps/apple')
+  const scratch = join(repository, '.artifacts/macos/MemoryHarness')
+  // 通过 SwiftPM 链接 App 使用的 MagicKit 和 TLS 依赖。
+  symlinkSync(join(apple, 'MagicCodeTests/MemoryHarness.swift'), join(root, 'MemoryHarness.swift'))
+  symlinkSync(join(apple, 'MagicMobile/Composer/MobileDraft.swift'), join(root, 'MobileDraft.swift'))
+  writeFileSync(join(root, 'Package.swift'), `// swift-tools-version: 6.2
+import PackageDescription
+let package = Package(
+    name: "MemoryHarness", platforms: [.macOS(.v26)],
+    dependencies: [.package(path: ${JSON.stringify(join(apple, 'MagicKit'))})],
+    targets: [.executableTarget(name: "MemoryHarness", dependencies: ["MagicKit"], path: ".")]
+)
+`)
+  const build = Bun.spawn(
+    ['/usr/bin/xcrun', 'swift', 'build', '--package-path', root, '--scratch-path', scratch],
+    {
+      cwd: repository,
+      env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' },
+      stdout: 'ignore',
+      stderr: 'pipe',
+    },
+  )
+  const timer = setTimeout(() => build.kill(), 270_000)
+  try {
+    const [code, error] = await Promise.all([build.exited, new Response(build.stderr).text()])
+    if (code !== 0) throw new Error(`原生联调编译失败：${error}`)
+    return join(scratch, 'debug/MemoryHarness')
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+describe('Swift 伴侣传输', () => {
+  let root: string
+  let binary: string
+  beforeAll(async () => {
+    root = mkdtempSync('/tmp/magic-swift-')
+    binary = await compileHarness(root)
+  }, 300_000)
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
+
   test('Swift 编译联调：真实 Manager + UDS 读取工作笔记与原文分页且不触发 Agent', async () => {
     const root = mkdtempSync('/tmp/magic-mn-')
-    const repository = resolve(import.meta.dir, '../../..')
     const home = join(root, 'home')
     const base = join(root, 'data')
     const workspace = join(root, 'project')
     for (const dir of [home, base, workspace]) mkdirSync(dir)
     writeFileSync(join(base, 'config.json'), JSON.stringify({ workspaces: [workspace] }))
     const paths = runPathsOf({ home, base }, '/tmp')
-    const binary = join(root, 'memory-test')
     let manager: Manager | undefined
     let child: ReturnType<typeof Bun.spawn> | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -59,44 +103,6 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
     let launches = 0
 
     try {
-      const files = [
-        'SettingsWire',
-        'SettingsFile',
-        'SettingsValidation',
-        'SettingsModels',
-        'NativeSettings',
-        'NativeWire',
-        'Diagnostics',
-        'PrivateFiles',
-        'ObserverConnection',
-      ].map((name) => `apps/macos/MagicCode/Runtime/${name}.swift`)
-      const build = Bun.spawn(
-        [
-          '/usr/bin/xcrun',
-          'swiftc',
-          '-module-cache-path',
-          join(root, 'swift-cache'),
-          '-parse-as-library',
-          ...files,
-          'apps/macos/MagicCodeTests/MemoryHarness.swift',
-          '-o',
-          binary,
-        ],
-        {
-          cwd: repository,
-          env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' },
-          stdout: 'ignore',
-          stderr: 'pipe',
-        },
-      )
-      child = build
-      timer = setTimeout(() => build.kill(), 240_000)
-      const [buildCode, buildError] = await Promise.all([build.exited, new Response(build.stderr).text()])
-      clearTimeout(timer)
-      timer = undefined
-      child = undefined
-      if (buildCode !== 0) throw new Error(`原生记忆测试编译失败：${buildError}`)
-
       store = createRecordsStore({ dataDir: base, workspace: [workspace] })
       const records = store.serviceFor('native-memory')
       const original = '中文来源与逐页边界。'.repeat(2000) + '原文末尾'
@@ -124,14 +130,17 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
       manager = started.manager
       const native = Bun.spawn([binary], {
         stdin: new Blob([
-          JSON.stringify({ socket: paths.socket, identity: manager.identity, session: 'native-memory', path: 'MEMORY.md' }),
+          JSON.stringify({
+            record: { ...manager.identity, socket: paths.socket, state: 'ready', lifecycle: manager.identity.serviceInstance },
+            session: 'native-memory', path: 'MEMORY.md',
+          }),
         ]),
         stdout: 'pipe',
         stderr: 'pipe',
         env: { HOME: home },
       })
       child = native
-      timer = setTimeout(() => native.kill(), 120_000)
+      timer = setTimeout(() => native.kill(), 20_000)
       const errors = new Response(native.stderr).text()
       const reader = native.stdout.getReader()
       const decoder = new TextDecoder()
@@ -195,6 +204,89 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
     }
   }, 80_000)
 
+  test.each(['P-256', 'Ed25519'])('Swift WSS %s 钉扎直连读取节点设置，移动端选取远端文件与技能、新建多轮对话并回复战报', async (algorithm) => {
+    const cleanups: CleanupStack = []
+    try {
+      const magic = createTempMagic(cleanups, 'swift', 'wss')
+      const workspace = join(realpathSync(magic.home), 'app')
+      const skill = join(workspace, '.magic/skills/review')
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(join(skill, 'SKILL.md'), '---\nname: review\ndescription: Review changes\n---\nReview the changes.')
+      writeFileSync(join(workspace, 'guard.ts'), 'const ok = true')
+      const store = createRecordsStore({ dataDir: magic.base, workspace: [workspace] })
+      cleanups.push(() => store.close())
+      writeFileSync(join(magic.base, 'config.json'), JSON.stringify({ workspaceRoots: [workspace] }))
+      if (algorithm === 'Ed25519') {
+        const { publicKey, privateKey, certificate } = legacyEd25519
+        writeFileSync(networkFilePathOf(magic), JSON.stringify({
+          ...defaultClusterNetworkFile(),
+          identity: { publicKey, privateKey, certificate, accessKey: Buffer.alloc(32, 1).toString('base64url') },
+        }))
+      }
+      store.createSession('report', 1)
+      store.anchorSessionWorkspace('report', [workspace])
+      store.setSessionModel('report', 'test-model', 'local', 'arcane')
+      store.schedules.create({ id: 'daily', title: '日报', workspace, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
+      store.schedules.recordTerminalRun({ id: 'run', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
+      store.schedules.create({ id: 'hourly', title: '巡检', workspace, prompt: 'p', now: 3, status: 'paused', trigger: { kind: 'interval', everyMs: 3600000 }, nextRunAt: null })
+      for (let n = 0; n < 201; n++) {
+        store.schedules.recordTerminalRun({ id: 'hour-' + n, scheduleId: 'hourly', sessionId: 'check-' + n,
+          scheduledFor: 3 + n, at: 4 + n, outcome: 'succeeded', inboxStatus: 'archived' })
+      }
+      const port = reservePort()
+      const { launcher, spawns } = createControllableLauncher({
+        consume: (session, ref, text) => store.serviceFor(session).inputs.consume(ref, 0, { kind: 'user', at: Date.now(), content: { text } })!,
+      })
+      const paths = runPathsOf(magic, tmpdir())
+      cleanups.push(() => rmSync(paths.dir, { recursive: true, force: true }))
+      const started = await startManager({
+        magic, paths, launch: launcher, nodeName: 'mini',
+        coding: { materialsProvider: { create: ({ workspace }) => ({
+          async candidates(query) {
+            const path = join(workspace.roots()[0]!, 'guard.ts')
+            return { rows: existsSync(path) && 'guard.ts'.includes(query) ? [{ path, display: 'guard.ts', kind: 'file', external: false }] : [] }
+          },
+          async load() { throw new Error('候选检索不应读取附件正文') },
+        }) } },
+      })
+      if (started.role !== 'manager') throw new Error('隔离 Engine 未启动')
+      cleanups.push(async () => { started.manager.stop('test-done'); await started.manager.waitUntilExit() })
+      const observer = await connectClusterObserver(magic)
+      if (!observer) throw new Error('未接入本机控制面')
+      cleanups.push(() => observer.close())
+      await observer.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port })
+      const host = algorithm === 'Ed25519' ? 'localhost' : '127.0.0.1'
+      const result = await observer.applyAction({ type: 'companion.issue', name: 'Mac', endpoint: `${host}:${port}` })
+      if (!result.encodedInvite) throw new Error('设备配对失败')
+      if (algorithm === 'Ed25519') expect(JSON.parse(result.encodedInvite).nodeId).toBe(legacyEd25519.nodeId)
+      const child = Bun.spawn([binary, 'wss'], {
+        env: { HOME: magic.home }, stdin: new Blob([result.encodedInvite]), stdout: 'pipe', stderr: 'pipe',
+        timeout: 20_000,
+      })
+      const [code, output, error] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ])
+      expect(code, error).toBe(0)
+      expect(JSON.parse(output).snapshot.base).toBe(magic.base)
+      const created = spawns.find(s => s.request.session !== 'report')!
+      expect(store.readSessionSummary(created.session!)?.workspace).toEqual([workspace])
+      const inputs = created.received.flatMap(m => m.t === 'cmd' && m.cmd.type === 'input.submit' ? [m.cmd] : [])
+      expect(inputs).toMatchObject([
+        { annotations: [{ kind: 'capability', label: '目标监督', at: '@guard.ts\n/review\n'.length, length: 0 }], refs: [{ kind: 'file', source: join(workspace, 'guard.ts') }, { kind: 'skill', source: skill, name: 'review' }] },
+        { text: '补充校验', insert: true },
+      ])
+      expect(store.goal.getGoal(created.session!)?.text).toContain('检查变更')
+      expect(store.schedules.getRun('run')?.inboxStatus).toBe('promoted')
+      expect(spawns.find(s => s.request.session === 'report')?.received).toContainEqual(
+        expect.objectContaining({ t: 'cmd', cmd: expect.objectContaining({ type: 'input.submit', text: '展开细节' }) }),
+      )
+    } finally {
+      await runCleanups(cleanups)
+    }
+  }, 80_000)
+})
+
+describe('Native 记忆读取、分页与大历史传输预算', () => {
   test('只读记忆查询及跨会话错投拒收均不拉起执行者，大历史与 plan.read 按协议分批或全量交付', async () => {
     {
       const root = mkdtempSync(join(tmpdir(), 'magic-mem-ro-'))
@@ -275,6 +367,7 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
       const paths = runPathsOf(magic, tmpdir())
       const store = createRecordsStore({ dataDir: magic.base, workspace: [root] })
       const huge = 'x'.repeat(9 * 1024 * 1024)
+      const editOutput = { text: '已编辑'.repeat(10_000) }
       for (const session of ['big-native', 'meta', 'plan'] as const) {
         store.setSessionTitle(session, session, 1)
         const svc = store.serviceFor(session)
@@ -292,6 +385,8 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
             kind: 'input.local',
             data: { text: 'x'.repeat(5 * 1024 * 1024), refs: [], ref: 'big-local' },
           })
+          svc.appendEntry({ kind: 'tool-result', at: 2, content: { text: '已编辑' },
+            payload: { call: 'edit', ok: true, output: editOutput, editPatch: huge.slice(0, CONTROL_FRAME_BUDGET_BYTES) } })
           svc.appendEntry({ kind: 'assistant', content: { text: '完成' }, at: 3 })
         } else {
           const plan = {
@@ -367,9 +462,13 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
               )!
               expect('inputs' in done.data).toBe(false)
               const entries = events.flatMap((e) => (e.kind === 'session.history' ? e.data.entries : []))
-              expect(entries).toHaveLength(3)
+              expect(entries).toHaveLength(4)
               const local = entries.find((e) => e.kind === 'user' && (e.payload as { local?: boolean } | undefined)?.local)
               expect(local?.content).toMatchObject({ text: expect.stringContaining('记录过大，显示已截断') })
+              // 原生 Diff 不参与终端历史的字节预算，工具输出仍须完整下发。
+              const result = entries.find(e => e.kind === 'tool-result')
+              expect(result?.payload).not.toHaveProperty('editPatch')
+              expect(result?.payload).toEqual({ call: 'edit', ok: true, output: editOutput })
             },
           ],
         ] as const) {
@@ -545,7 +644,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
     const observer = linkOf<NativeResponse>(await Bun.connect({ unix: paths.socket, socket: socketHandlers() }) as never)
     const responses: NativeResponse[] = []
     observer.onMessage((m) => responses.push(m))
-    observer.send({ t: 'hello', role: 'observer', ...manager.identity })
+    observer.send({ t: 'hello', role: 'observer', answersQuestions: true, ...manager.identity })
     await waitUntil(() => responses.some((m) => m.t === 'native.welcome'), 'native.welcome')
 
     const client = (await connectManager(paths.socket, { session: 's-main' }))!
@@ -608,6 +707,58 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       },
     }
   }
+
+  test('仅在模型思考通道活跃时投影思考中，不广播增量正文', async () => {
+    const f = await setupSyncHarness()
+    try {
+      const delta = (channel: 'thinking' | 'text') => f.launch.link.send({ t: 'ev', event: {
+        id: f.store.serviceFor('s-main').nextId(), at: Date.now(), turn: 1, session: 's-main',
+        kind: 'model.delta', data: { channel, text: 'transient-only' },
+      } })
+      f.emit('turn.start', {})
+      for (const end of [
+        () => delta('text'),
+        () => f.emit('model.call.end', {}),
+        () => f.emit('model.error', { tier: 'transient', message: 'retry' }),
+        () => f.emit('turn.end', { reason: 'aborted' }),
+      ]) {
+        delta('thinking')
+        await waitUntil(() => f.latestWork()?.thinking, '开始思考')
+        end()
+        await waitUntil(() => f.latestWork()?.thinking === false, '停止思考')
+      }
+      expect(JSON.stringify(f.responses)).not.toContain('transient-only')
+    } finally {
+      await f.cleanup()
+    }
+  })
+
+  test('仅本机原生窗口在线时可答复认证，最后一个窗口断开即取消', async () => {
+    const f = await setupSyncHarness()
+    try {
+      f.client.close()
+      await waitUntil(() => f.manager.clients() === 0, '终端已离开')
+      const ask = async (requestId: string) => {
+        f.launch.link.send({ t: 'question.request', question: { kind: 'secret-auth', requestId, command: 'sudo echo ok' } })
+        await waitUntil(() => f.latestWork()?.pendingQuestion?.requestId === requestId ||
+          f.launch.received.some(m => m.t === 'question.answer' && m.answer.requestId === requestId), '认证请求已处理')
+        expect(f.latestWork()?.pendingQuestion?.requestId).toBe(requestId)
+      }
+      await ask('desktop')
+      f.observer.send({
+        t: 'native.question.answer', request: 'answer', serviceInstance: f.manager.identity.serviceInstance,
+        answer: { kind: 'secret-auth', requestId: 'desktop', secret: 'test-secret' },
+      })
+      await waitUntil(() => f.launch.received.some(m => m.t === 'question.answer' && m.answer.kind === 'secret-auth' &&
+        m.answer.secret === 'test-secret'), '本机原生窗口答复')
+      await ask('disconnect')
+      f.observer.close()
+      await waitUntil(() => f.launch.received.some(m => m.t === 'question.answer' && m.answer.kind === 'secret-auth' &&
+        m.answer.requestId === 'disconnect' && m.answer.cancelled), '最后一个窗口断开取消待答认证')
+    } finally {
+      await f.cleanup()
+    }
+  })
 
   test('secret-auth 直答零泄漏与防重答、/goal 双向同步、needs-you 跨轮保持与 legacy reconcile', async () => {
     const f = await setupSyncHarness()
@@ -742,7 +893,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
     const responses: NativeResponse[] = []
     const subscribe = () => {
       observer.onMessage((message) => responses.push(message))
-      observer.send({ t: 'hello', role: 'observer', ...manager.identity })
+      observer.send({ t: 'hello', role: 'observer', answersQuestions: true, ...manager.identity })
     }
     subscribe()
     let request = 0
@@ -817,7 +968,12 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       for (const sessionId of ['c', 'd']) {
         records.registerWorker({ collabId: coordinator.collabId, name: sessionId, sessionId, model, at: 5 })
         store.setSessionTitle(sessionId, sessionId, 5)
+        records.updateMemberState(sessionId, { state: 'stopped', at: 10 })
       }
+      records.updateMemberState('a', { state: 'stopped', at: 11 })
+      const history = await inspect('a')
+      expect(history?.terminalOpen).toBe(false)
+      expect(history?.members?.map(m => m.session)).toEqual(['a', 'c', 'd'])
       await connect('c')
       expect((await inspect('a'))?.terminalOpen).toBe(true)
     } finally {
@@ -852,7 +1008,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: (item) => ({ ok: true, session: item.session, action: item.action }),
       stop(_session, _gen, report) {
         stopInvocations += 1

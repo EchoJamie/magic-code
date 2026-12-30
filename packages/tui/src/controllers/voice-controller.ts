@@ -1,3 +1,4 @@
+import { insertText } from '../components/inline.ts'
 import { NONE, type ShellEffect, type VoiceInput } from '../shell-types.ts'
 import type { ShellView } from '../view.ts'
 
@@ -10,10 +11,20 @@ export type VoiceControllerDeps = {
 
 function voiceProblem(code: string, message?: string): string {
   switch (code) {
+    case 'mic-denied':
+      return '请在「系统设置 › 隐私与安全性 › 麦克风」中允许这个终端使用麦克风。'
+    case 'record':
+      return '录音文件写入或读取失败，请检查本机磁盘空间和目录权限。'
+    case 'muted':
+      return '麦克风可能已静音或没有输入，请检查输入设备。'
+    case 'asr':
+      return message ?? '转写失败，请检查语音服务配置。'
+    case 'invalid-args':
+      return '语音助手参数错误，请检查助手版本。'
     case 'denied':
       return '还没有麦克风／语音识别的授权：到「系统设置 › 隐私与安全性 › 麦克风（与语音识别）」里给这个终端打开，再轻点右 ⌥。'
     case 'restricted':
-      return '这台机器不允许语音识别（受系统限制），语音这一路用不了。'
+      return '这台机器不允许语音输入（受系统限制），语音这一路用不了。'
     case 'auth-timeout':
       return '系统没有回应授权请求（可能弹窗在别的桌面或没点）。授权完再轻点右 ⌥。'
     case 'locale-unavailable':
@@ -31,65 +42,68 @@ function voiceProblem(code: string, message?: string): string {
 
 /** 语音输入会话控制器：管理录音开关、取消与晚到回调丢弃。 */
 export function createVoiceController(deps: VoiceControllerDeps) {
-  let voiceSession: { readonly stop: () => void; readonly cancel: () => void } | null = null
-  let voiceRun = 0
+  let active: ReturnType<VoiceInput['start']> | null = null
+  let run = 0
 
   const toggleVoice = (): ShellEffect => {
-    const voice = deps.voice
-    if (voice === undefined) return NONE
     const view = deps.getView()
-    if (view.voice?.state === 'transcribing') return NONE
-    if (view.voice?.state === 'recording') {
-      voiceSession?.stop()
-      deps.commit({ ...view, voice: { state: 'transcribing' } })
+    if (!deps.voice || view.dock.kind !== 'input' || view.question?.kind === 'secret-auth') return NONE
+    if (active) {
+      if (view.voice?.state === 'recording') {
+        deps.commit({ ...view, voice: { state: 'transcribing' } })
+        active?.stop()
+      }
       return NONE
     }
-    if (voiceSession !== null) return NONE
-    const run = voiceRun + 1
-    voiceRun = run
-    const session = voice.start({
-      onFinal: (text) => {
-        if (voiceRun !== run) return
-        voiceSession = null
+
+    // start / stop 均可能同步回调。完成或取消时先作废这一轮，再更新界面。
+    const id = ++run
+    const settle = () => {
+      if (run !== id) return false
+      run++
+      active = null
+      return true
+    }
+    deps.commit({ ...view, voice: { state: 'recording' } })
+    const session = deps.voice.start({
+      onTranscribing: () => {
+        if (run === id && deps.getView().voice?.state === 'recording') {
+          deps.commit({ ...deps.getView(), voice: { state: 'transcribing' } })
+        }
+      },
+      onFinal: text => {
+        if (!settle()) return
         const latest = deps.getView()
         const at = latest.caret
         deps.commit({
           ...latest,
           draft: latest.draft.slice(0, at) + text + latest.draft.slice(at),
           caret: at + text.length,
+          refs: insertText(latest.refs, at, text.length),
           voice: null,
         })
       },
       onError: (code, message) => {
-        if (voiceRun !== run) return
-        voiceSession = null
-        deps.commit(deps.noteResult({ ...deps.getView(), voice: null }, voiceProblem(code, message)))
+        if (settle()) deps.commit(deps.noteResult({ ...deps.getView(), voice: null }, voiceProblem(code, message)))
       },
     })
-    voiceSession = session
-    deps.commit({ ...deps.getView(), voice: { state: 'recording' } })
+    if (run === id) active = session
     return NONE
   }
 
-  const cancelIfRecording = (): boolean => {
+  const dispose = (): void => {
+    run++
+    active?.cancel()
+    active = null
+  }
+
+  const cancelIfActive = (): boolean => {
     const view = deps.getView()
-    if (view.voice?.state !== 'recording') return false
-    voiceSession?.cancel()
-    voiceSession = null
-    voiceRun += 1
+    if (!view.voice) return false
+    dispose()
     deps.commit({ ...view, voice: null })
     return true
   }
 
-  const dispose = (): void => {
-    voiceRun += 1
-    voiceSession?.cancel()
-    voiceSession = null
-  }
-
-  return {
-    toggleVoice,
-    cancelIfRecording,
-    dispose,
-  }
+  return { toggleVoice, cancelIfActive, dispose }
 }

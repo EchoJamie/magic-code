@@ -200,6 +200,7 @@ export {
   createConversationSession,
   createMaterialReader,
   createPlanReader,
+  expandDisplayEntry,
   materialTextOf,
   materializeInputImages,
   readSessionCatalog,

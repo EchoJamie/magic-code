@@ -13,7 +13,7 @@ import { MemoryOverlay, memoryOverlayHeight } from './panels/MemoryOverlay.tsx'
 import { ModelManagerOverlay, modelManagerOverlayHeight } from './panels/ModelManagerOverlay.tsx'
 import { PathsInfoOverlay, pathsInfoOverlayHeight } from './panels/PathsInfoOverlay.tsx'
 import { PendingInputOverlay, pendingInputOverlayHeight } from './panels/PendingInputOverlay.tsx'
-import { PsOverlay, psOverlayHeight } from './panels/PsOverlay.tsx'
+import { PsOverlay, psOverlayHeight } from './panels/ps/PsOverlay.tsx'
 import { QuestionOverlay, questionOverlayHeight } from './panels/QuestionOverlay.tsx'
 import { ResumeOverlay, resumeOverlayHeight } from './panels/ResumeOverlay.tsx'
 import { ScheduleOverlay, scheduleOverlayHeight } from './panels/ScheduleOverlay.tsx'
@@ -83,6 +83,7 @@ export function overlayHeightOf(
       return clusterOverlayHeight(active.picker, columns, rows)
     case 'target':
       return targetOverlayHeight(active.picker, columns, rows)
+    case 'voice-config':
     case 'model-manager':
       return modelManagerOverlayHeight(active.picker, columns, rows)
     case 'mcp':
@@ -177,6 +178,7 @@ export function OverlayHost({
     case 'target':
       return <TargetOverlay picker={active.picker} columns={columns} rows={rows} />
 
+    case 'voice-config':
     case 'model-manager':
       return <ModelManagerOverlay picker={active.picker} columns={columns} rows={rows} />
 

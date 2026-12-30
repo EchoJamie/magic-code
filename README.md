@@ -1,29 +1,29 @@
 # Magic Code
 
-本机软件工程智能体。Magic Engine 管理运行与记录；macOS App 提供状态栏、会话管理与通知阅读，TUI 负责交代、对话与交互确认（提问、sudo 认证与协作定夺）。
+本机软件工程智能体。Magic Engine 管理运行与记录。Magic Code 提供 macOS 工作台、终端客户端和支持 iPhone、iPad 的原生 iOS App，各端都能发起和继续对话。Mac 菜单栏可处理审批，工作台汇总跨节点收件箱、会话与定时计划。sudo 密码认证在本机终端完成。
 
 关闭终端、收起面板或退出 App 后，Engine 中已受理的工作继续运行。终端断线时保留记录与草稿，按 `ctrl+r` 明确重连；重连与恢复都不会自动发送草稿。
 
 ## macOS App
 
-开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App（当前版本线 `0.3.0`，内部构建号 `YYYYMMDDHHMM` 写入 `CFBundleVersion` 与 `SOFTWARE_BUILD`），运行时以原生协议号（`NATIVE_PROTOCOL = 4`）判定兼容，不再对软件构建版本号作硬绑定：
+开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App（当前版本线 `0.3.0`，内部构建号 `YYYYMMDDHHMM` 写入 `CFBundleVersion` 与 `SOFTWARE_BUILD`），运行时以原生协议号（`NATIVE_PROTOCOL = 5`）判定兼容，不再对软件构建版本号作硬绑定：
 
 ```sh
 bun install
-bun run build:macos              # App 完整包与 Release DMG
+bun run build:macos              # 含完整 App 的 Release DMG
 bun run build:terminal           # CLI＋Engine 安装包
 bun run build:engine             # 仅 Engine 安装包
 ```
 
-终端或 Engine 安装包解压后运行 `./install.sh`；App 完整安装在首次打开时通过同一安装入口补齐 CLI 与 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。安装时核对组件身份、主版本、内部构建号与协议（`0.3.0` + `build` / 协议 `4`），已有同版同构建同协议组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止；运行时跨组件与跨节点连接统一按原生协议号判定兼容。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/macos/README.md)。
+终端或 Engine 安装包解压后运行 `./install.sh`；App 首次打开时通过同一安装入口补齐缺少的组件。更新 App 不会自动升级已安装的 CLI 和 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。安装时核对组件身份、主版本、内部构建号与协议（`0.3.0` + `build` / 协议 `5`），已有同版同构建同协议组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止；运行时跨组件与跨节点连接统一按原生协议号判定兼容。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/apple/README.md)。
 
-所选基础路径下的 `.magic` 共同保存配置、记录、blob、授权、日志、缓存与 Magic 用户技能；Engine 自有的 `engine.json` 保存默认目标。显式 `MAGIC_HOME` 与当前运行实例不一致会拒绝连接，切换须核实原实例无在途责任。握手、状态汇总与历史查看均不标读、不起执行者。App 原生直接读写配置；CLI 与 Engine 共用 `@magic/protocol` 配置 Schema（状态加载与文件锁落在 `@magic/engine`）。终端内通过 `/config` 打开设置，离线配置与技能体检使用 `magic doctor`。
+所选基础路径下的 `.magic` 共同保存配置、记录、blob、授权、日志、缓存与 Magic 用户技能；Engine 自有的 `engine.json` 保存默认目标。显式 `MAGIC_HOME` 与当前运行实例不一致会拒绝连接，切换须核实原实例无在途责任。握手和状态查询不会标读或启动执行者。App 通过伴侣协议编辑目标节点配置，本机停机时自动短调随包引擎的 `settings --home <用户目录> --stdin`；CLI 与 Engine 共用 `@magic/protocol` 配置 Schema（`config.json` 状态加载与文件锁落在 `@magic/engine`，客户端本机偏好 `preferences.json` 的读写、锁与热同步落在 `@magic/tui`）。终端内通过 `/config` 打开设置，离线配置与技能体检使用 `magic doctor`。
 
-测试副本使用独立 bundle 身份、发现目录与隔离数据目录，不进入用户实例。`bun run check` 执行类型检查、导入与测试红线检查（`check:imports`）与全部层 1/层 2 TS 测试；`bun run check:macos` 重建签名包、运行 Swift 测试及 `scripts/macos/probe.py` 打包二进制检查；`bun run check:all` 执行两侧检查。默认检查不弹系统通知、不启用登录项、不安装用户命令链接。构建使用 Apple Development 签名；Developer ID 公证发行是另一个交付边界。
+测试副本使用独立身份、发现目录与隔离数据目录。`bun run check:macos` 重建签名包、运行 Swift 测试及 `scripts/macos/probe.py` 打包二进制检查。默认检查不弹系统通知、不启用登录项、不安装用户命令链接。本地构建默认使用 Apple Development 签名，未经 Developer ID 公证。
 
 ## 调试模式与日志
 
-设置 → 高级 → 诊断与系统集成可调整调试开关和日志等级，保存后立即应用于当前 App、管理者和在途执行者。两项独立：调试默认关闭，日志默认 `info`；开启调试显示可找回的独立工作窗口，关闭窗口不关闭调试模式。
+在 Mac「设置 → 数据与诊断」中可分别设置调试模式与日志等级，默认关闭调试，日志等级为 `info`。开启调试后，工作台会话检查器的「信息」页可查看引擎提供的诊断路径。
 
 ```sh
 magic --debug --log-level debug
@@ -37,22 +37,22 @@ App 可执行文件同样接受这些参数。显式参数保存当前实例 `co
 ## 开发
 
 - **研发规则**：分支、合并与提交见 `rules/分支维护与研发流程.md`；测试分层与门禁见 `rules/TESTING.md`；代理常驻约束见 `AGENTS.md`。
-- **规划材料**（外部）：Obsidian「Magic」工作区 · `Magic Code/`——`进度跟踪/当前基线.md`（代码基线与已知缺口）· `进度跟踪/需求设计.base`（在途视图）· `需求设计/`（设计正文）· `现状/latest/`（按功能维护的当前行为）。
-- **工作分解**：单元 · 契约 · 并行切分 · 集成顺序——开发以此为基准。
+- **原生客户端设计**见 Linear [MAGIC-40](https://linear.app/echojamie/issue/MAGIC-40)，其中关联产品与架构设计、视觉与组件基线手册及交互原型。
 - **`playground/`**：试跑区——给 Agent 练手的临时目录，内容不入库。
 
 ## 仓库结构
 
-Bun workspaces 采用 **5 包 + 2 TS App + 原生客户端 + `test/faux`**：
+Bun workspaces 采用 **6 包 + 2 TS App + 原生客户端 + `test/faux`**：
 
 包间只经**协议契约**交互——纯 Wire 编解码、配置 Schema 与共享值类型落在 `packages/protocol/`（`@magic/protocol`，零业务、零 I/O、零运行时依赖）。
-依赖方向按 `test/scaffold.test.ts` 的单向 DAG：`@magic/agent-core` 与 `@magic/tui` 各自仅依赖 `@magic/protocol`；`@magic/coding` 与 `@magic/engine` 依赖 `@magic/protocol` 与 `@magic/agent-core`（`@magic/engine` 严禁依赖 `@magic/coding` 或 `@magic/tui`）；`@magic/engine-app` 组合 `@magic/coding` 注入 `@magic/engine`；`@magic/cli` 生产面仅依赖 `@magic/protocol` 与 `@magic/tui`；`test/faux` 为非域测试替身。越界由 `bun run check:imports` 拦截。
+包间依赖按 `test/scaffold.test.ts` 的单向 DAG 组织。`@magic/agent-core` 仅依赖 `@magic/protocol`。`@magic/coding` 与 `@magic/engine` 依赖 `@magic/protocol` 与 `@magic/agent-core`。`@magic/tui` 与 `@magic/engine` 共享 `@magic/protocol` 和独立的 `@magic/content` 解析器。`@magic/engine` 严禁依赖 `@magic/coding` 或 `@magic/tui`，由 `@magic/engine-app` 组合注入 `@magic/coding`。`@magic/cli` 生产面仅依赖 `@magic/protocol` 与 `@magic/tui`。`test/faux` 为非域测试替身。越界由 `bun run check:imports` 拦截。
 
 | 包 | 职责 |
 | --- | --- |
 | `apps/cli` | 极薄 CLI 入口、终端重连与 `magic` 命令（生产面仅 `@magic/protocol` + `@magic/tui`） |
 | `apps/engine` | `@magic/engine-app`：Engine 进程入口、`magic-engine` CLI、组件安装与 `doctor`（装配 `@magic/coding`） |
-| `apps/macos` | SwiftUI/AppKit 客户端、状态栏、通知、Terminal 与设置 |
+| `apps/apple` | MagicKit、macOS MagicCode 与 iOS/iPadOS MagicMobile |
+| `packages/content` | `@magic/content`：Markdown AST、语法着色与词级 Diff 解析 |
 | `packages/protocol` | `@magic/protocol`：跨端 Wire 编解码、配置/偏好 Schema 与共享值类型；零 I/O、零运行时依赖 |
 | `packages/agent-core` | `@magic/agent-core`：通用 Agent 底座——模型适配、MCP 接入、对话循环、工具运行时、记忆笔记与协作编排 |
 | `packages/coding` | `@magic/coding`：编程域扩展——文件/搜索/命令/worktree/后台工具、沙箱、权限闸门与规约材料 |
@@ -66,6 +66,7 @@ Bun workspaces 采用 **5 包 + 2 TS App + 原生客户端 + `test/faux`**：
 | --- | --- |
 | `rules/分支维护与研发流程.md` | 分支模型、版本线、合并与提交规则 |
 | `rules/TESTING.md` | 两层测试体系、门禁与夹具规范 |
+| [apps/apple/README.md](apps/apple/README.md) | 原生客户端构建、安装、交互与隔离验证 |
 | `AGENTS.md` | 代理常驻约束（高频、精炼） |
 
 ## 常用命令
@@ -85,6 +86,9 @@ magic --model <选择>            # cantrip / spell / arcane
 # 开发（两层测试体系 + 层外 harness）
 bun run check:commit            # 提交门禁：typecheck + check:imports + test:fast
 bun run check                   # 合并回归：typecheck + check:imports + test（层 1 + 层 2）
+bun run check:macos             # macOS 签名包、MagicKit、App 测试与组件探针
+bun run check:ios               # iPhone 与 iPad 模拟器构建和测试
+bun run check:all               # check + check:macos + check:ios
 bun run typecheck
 bun run test:fast               # 层 1：纯逻辑、契约、组件与廉价隔离 I/O（< 5s）
 bun run test:system             # 层 2：包/应用级真实 OS 边界（子进程、Socket、HTTP、PTY）
@@ -99,7 +103,7 @@ bun run ui script <步骤文件>    # **要有一段自己的交互、想看屏*
 
 ### 测试与辅助脚本
 
-新增、修改或清理测试前，参照 [测试开发指南](rules/TESTING.md)：按行为选择两层归属，区分快速提交门禁与完整回归，复用 `@magic/faux` 等夹具，并同步维护辅助脚本与产物清理。自动测试位于 `packages/*/test/`、`apps/*/test/` 与 `test/`，人工检查位于 `apps/cli/scripts/verify/` 与 `packages/tui/scripts/verify/`，性能测量位于 `apps/cli/scripts/bench-*.ts`。
+新增、修改或清理测试前，参照 [测试开发指南](rules/TESTING.md)：按行为选择两层归属，区分快速提交门禁与完整回归，复用 `@magic/faux` 等夹具，并同步维护辅助脚本与产物清理。TypeScript 测试位于 `packages/*/test/`、`apps/*/test/` 与 `test/`，原生测试位于 `apps/apple/MagicKit/Tests/`、`apps/apple/MagicCodeTests/` 与 `apps/apple/MagicMobileTests/`。人工检查位于 `apps/cli/scripts/verify/` 与 `packages/tui/scripts/verify/`，性能测量位于 `apps/cli/scripts/bench-*.ts`。
 
 ### 界面验收工具（`bun run ui`）
 
@@ -163,7 +167,9 @@ bun run ui script <步骤文件>    # **要有一段自己的交互、想看屏*
 
 空手打开终端不创建会话，首条交代提交后才保存记录。`magic resume <id>` 接回普通会话；不存在的身份明确报错，已归档会话必须先在 App 或 `/resume` 中手动恢复。
 
-状态栏只显示仍在执行、当前内容尚未确认或终端入口仍打开的普通工作。完整历史在“管理会话…”打开的主窗口会话页中查看，支持普通／已归档、工作区、名称筛选、历史阅读、改名和批量归档／恢复。会话是主窗口默认界面，工具栏齿轮进入应用设置，设置页通过“返回会话”回到原位置；设置入口和通知定位复用这个窗口；状态栏保持轻量弹出。App 提供复制接回命令并支持查看与响应提问／交付定夺，实际发送新交代与终端 sudo 认证仍回到 TUI。
+Mac App 常驻菜单栏。点「打开工作台」或按 ⌘0（数字零）打开工作台，默认进入收件箱。按 ⌘2 切到会话页，按项目查找会话、查看历史、改名或批量归档与恢复。按 ⌘N 新建会话，可直接在工作台输入和回复。要在终端继续，选中会话后按 ⌘O（字母 O），按首选终端设置接回或复制命令。
+
+按 ⌘, 打开独立设置窗口。双击工作台或设置窗口的顶栏空白处可放大到当前屏幕的可用区域，再次双击恢复原大小和位置，全程留在当前桌面。
 
 `/resume` 保留当前草稿，在临时选择器中管理会话：
 
@@ -178,7 +184,7 @@ bun run ui script <步骤文件>    # **要有一段自己的交互、想看屏*
 
 归档仅在整件工作已结束执行且资源状态已确认时可用；协作成员跟随入口会话。归档不删除内容、不停止任务，也不表示目标完成。已打开的终端被归档后进入只读，原草稿与引用保留；明确恢复后原稿可编辑，另按发送才提交。改名和整理不改变最近内容活动时间。
 
-没有有效 TUI 连接且工作需要用户回来时，系统通知展示会话与实际内容；同一会话更新同一通知位置。接回或归档会撤下通知，实际阅读只确认所见来源，不批准请求、不清除失败事实。旧通知点击仍可在同一个主窗口的会话页查看原文和当前状态；App 离线期间不唤起、不在重开时补发积累横幅。
+Mac 上没有对应 TUI 连接且工作需要用户处理时，系统通知展示会话与实际内容，同一会话更新同一通知。点通知可定位到对应会话、计划或战报。在前台打开会话详情会确认相应提醒已读，不会批准请求。离线期间积累的提醒不会在重开 App 时补发横幅。
 
 记录库按实际结构初始化，自动补齐新增字段与表，保留已有记录，不以 schema 版本号阻止打开。无法安全补齐的结构会报错，不删除或重建用户记录；开发验证使用隔离数据库。
 
@@ -218,9 +224,8 @@ Magic 支持连接**你自己配置**的本地 stdio 与远端 Streamable HTTP M
 
 - **规则入口**：提交、合并与版本线见 `rules/分支维护与研发流程.md`；两层测试分层、夹具与门禁细则见 `rules/TESTING.md`。
 - **提交门禁**：`.githooks/pre-commit` 执行 `check:commit`（typecheck + `check:imports` + `test:fast`），校验对象是暂存内容；经 `bun install` 的 prepare 装配 `core.hooksPath`。
-- **合并门禁**：`bun run check` 跑 typecheck、`check:imports` 与层 1 + 层 2 全部 TS 测试（`test`）；原生、协议或打包改动加 `bun run check:macos`；发布前 `bun run check:all`（发布仅在用户明确要求时）。
-- **架构与测试红线**：`bun run check:imports` 调用 `test/scaffold.test.ts`，守护 5 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 零业务/零 I/O/零运行依赖、`bun:sqlite` 与 `blobs/` 写权归属 `packages/engine/src/data/`、两层测试红线（禁 `*.integration.test.*` 与双后缀、层 1 禁真实子进程/网络/PTY/`Bun.sleep`、层 2 E2E 总场景 `<= 15`），以及 `.bin/magic` 与 Bun 版本一致性。
+- **合并门禁**：`bun run check` 跑 typecheck、`check:imports` 与层 1 + 层 2 全部 TS 测试（`test`）；原生与打包改动按平台加 `bun run check:macos` 或 `bun run check:ios`，共享协议和 MagicKit 改动两项都跑；发布前 `bun run check:all`（发布仅在用户明确要求时）。
+- **架构与测试红线**：`bun run check:imports` 调用 `test/scaffold.test.ts`，守护 6 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 零业务/零 I/O/零运行依赖、`bun:sqlite` 与 `blobs/` 写权归属 `packages/engine/src/data/`、两层测试红线（禁 `*.integration.test.*` 与双后缀、层 1 禁真实子进程/网络/PTY/`Bun.sleep`、层 2 E2E 总场景 `<= 15`），并比对 MagicKit 生成协议和 macOS 终端状态样例，核对 `.bin/magic` 与 Bun 版本一致性。
 - **覆盖范围**：仓库级守护在 `test/`，包级测试在 `packages/*/test/` 与 `apps/*/test/`；`playground/` 是试跑区，不参与（见 `bunfig.toml`）。
-- **规范正本**：包内职责、拆分判据与测试价值的设计正本在 Obsidian「Magic」的 `Magic Code/现状/latest/架构与边界.md`（与 `管理办法.md`、`rules/`）。
 
 > 建仓：2026-09-16（规划侧）。

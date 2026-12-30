@@ -39,12 +39,7 @@ type Compactions = ReturnType<typeof import('../compact.ts').createCompactContro
 type Btw = import('../btw.ts').BtwController
 type Control = ReturnType<typeof import('../executor-control.ts').createExecutorControl>
 type Collaboration = ReturnType<typeof import('../work-coordination.ts').createManagedCollaboration>
-type Native = {
-  changed(scope?: 'all' | 'local-only'): void
-  acceptClusterObserver(link: import('../wire.ts').Link): void
-  close(): void
-  receive(link: import('../wire.ts').Link, raw: import('@magic/protocol').Wire): boolean
-}
+type Native = ReturnType<typeof import('../native-server.ts').createNativeServer>
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
 type Store = ReturnType<typeof import('../../data/index.ts').createRecordsStore>
 type Cluster = ReturnType<typeof import('../cluster.ts').createClusterService>
@@ -249,14 +244,14 @@ export type ManagerContext = {
   // —— 原生端点、配置与生命周期 ——
   nodeName: string
   runtime: ManagerRuntime
-  configuration: { stamp: string | null; preferencesStamp?: string | null; error?: string }
+  configuration: { stamp: string | null; error?: string }
   native: Native
   inspectWork(session: string): Promise<NativeWork | undefined>
   answerNativeQuestion(answer: import('@magic/protocol').QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   stopWorkForNative(session: string, gen: number, report: (phase: StopPhase, note?: string) => void): void
   closeConfigWatch: () => Promise<void>
-  closePreferencesWatch: () => Promise<void>
+  mobilePush?: import('../mobile-push.ts').MobilePush
   cluster: Cluster
   router: import('../cluster-router.ts').ClusterRouter
   remoteWorks: import('../remote-works.ts').RemoteWorksAggregator
@@ -274,7 +269,7 @@ export type ManagerContext = {
   // —— 停止与运行事实 ——
   releaseEnvironments(): void
   environmentFor(session: string): import('../../state/work-environment.ts').WorkEnvironment | undefined
-  startMember(member: CollabMember): Promise<void>
+  startMember(member: CollabMember, environment?: Readonly<Record<string, string>>): Promise<Executor>
   cancelMembers(sessions: readonly string[]): Promise<void>
 
   // —— 投影 ——
@@ -284,7 +279,6 @@ export type ManagerContext = {
   currentRevision(): number
   pushRuns(immediate?: boolean): void
   saveRuns(immediate?: boolean): void
-  publishPreferences(except?: ClientConn): void
   terminalClients(session: string): ClientConn[]
   localNativeWorks(): Promise<readonly NativeWork[]>
   nativeWorks(): Promise<readonly NativeWork[]>

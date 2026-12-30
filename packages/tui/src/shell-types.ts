@@ -66,6 +66,7 @@ export type ShellOptions = {
   readonly themeMode?: import('@magic/protocol').ThemeModeChoice | undefined
   readonly spinnerStyle?: import('@magic/protocol').SpinnerStyle | undefined
   readonly voiceEnabled?: boolean | undefined
+  readonly voiceConfig?: import('@magic/protocol').VoicePublicConfig | undefined
   readonly cluster?: import('./view.ts').ClusterPort | undefined
   readonly initialOverlay?: 'cluster' | undefined
   readonly target?: import('./view.ts').TargetPort | undefined
@@ -87,6 +88,7 @@ export type ShellOptions = {
   readonly notices?: ((listener: (notice: RunNotice) => void) => void) | undefined
   readonly question?: QuestionFeed | undefined
   readonly inputMode?: import('@magic/protocol').InputMode | undefined
+  readonly preferences?: import('./preferences-store.ts').PreferencesPort | undefined
   readonly voice?: VoiceInput | undefined
   readonly pasteClipboardImage?: (() => Promise<PreparedClipboardImage>) | undefined
   readonly saveExportedImage?:
@@ -95,10 +97,7 @@ export type ShellOptions = {
 }
 
 export type VoiceInput = {
-  start(handlers: {
-    readonly onFinal: (text: string) => void
-    readonly onError: (code: string, message?: string) => void
-  }): { readonly stop: () => void; readonly cancel: () => void }
+  start(handlers: import('./voice.ts').VoiceHandlers): import('./voice.ts').VoiceSession
   listen(onTap: (phase: 'down' | 'up') => void): () => void
 }
 

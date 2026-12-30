@@ -780,9 +780,9 @@ describe('/target 跨节点工作区切换与远端状态展示', () => {
     expect(sent).toEqual([])
     expect(shell.getView().toast?.tone).toBe('warn')
 
-    // 清空草稿以测试各 slash 命令在远端离线时快速失败、不卡 Loading…
+    // 清空草稿以测试各远端 slash 命令在远端离线时快速失败、不卡 Loading…
     shell.key({ kind: 'ctrl+c' })
-    for (const cmd of ['/model', '/config', '/resume', '/compact', '/mcp', '/skills', '/memory', '/wt', '/ps']) {
+    for (const cmd of ['/model', '/resume', '/compact', '/mcp', '/skills', '/memory', '/wt', '/ps']) {
       sent.length = 0
       sendText(shell, cmd)
       expect(shell.getView().loading).toBeNull()
@@ -791,6 +791,47 @@ describe('/target 跨节点工作区切换与远端状态展示', () => {
       expect(sent).toEqual([])
       shell.key({ kind: 'ctrl+c' })
     }
+
+    // /config 仍可在远端离线时立即打开并修改本机偏好，远端项提示离线且不发 RPC
+    sent.length = 0
+    sendText(shell, '/config')
+    expect(shell.getView().loading).toBeNull()
+    expect(shell.getView().draft).toBe('')
+    const cfgDock = shell.getView().dock
+    expect(cfgDock.kind).toBe('picker')
+    if (cfgDock.kind === 'picker') {
+      expect(cfgDock.picker.source).toBe('config')
+    }
+    expect(sent).toEqual([])
+    const moveToConfigRow = (value: string) => {
+      const dock = shell.getView().dock
+      if (dock.kind !== 'picker') throw new Error('expected config picker')
+      const idx = dock.picker.rows.findIndex((row) => row.value === value)
+      expect(idx).toBeGreaterThan(-1)
+      for (;;) {
+        const cur = shell.getView().dock
+        if (cur.kind !== 'picker' || cur.picker.selected === idx) break
+        shell.key({ kind: 'down' })
+      }
+    }
+    for (const remoteItem of ['model', 'mcp', 'web']) {
+      sent.length = 0
+      moveToConfigRow(remoteItem)
+      shell.key({ kind: 'enter' })
+      expect(shell.getView().toast?.tone).toBe('warn')
+      const afterDock = shell.getView().dock
+      expect(afterDock.kind).toBe('picker')
+      if (afterDock.kind === 'picker') {
+        expect(afterDock.picker.source).toBe('config')
+      }
+      expect(sent).toEqual([])
+    }
+    moveToConfigRow('inputMode')
+    shell.key({ kind: 'enter' })
+    await flushMicrotasks()
+    expect(shell.getView().inputMode).toBe('insert')
+    expect(sent).toEqual([])
+    shell.key({ kind: 'escape' })
 
     // 2) Ctrl+R 触发 cluster.applyAction({ type: 'reconnect', nodeId }) 且不谎称 "Magic Code 已连接"
     fakeCluster.actions.length = 0

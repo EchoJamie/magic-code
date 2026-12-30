@@ -209,6 +209,11 @@ export function installReadCommands(ctx: ManagerContext): {
       }
       /** 单条过预算管线：先裁全部字段，仍装不下一批再降档，别让门面来砍。 */
       const fit = (raw: Entry): { readonly entry: Entry; readonly bytes: number } => {
+        // 编辑补丁只供原生 Diff 展示，不能占用终端工具输出的预算。
+        if (raw.kind === 'tool-result' && raw.payload.editPatch !== undefined) {
+          const { editPatch: _, ...payload } = raw.payload
+          raw = { ...raw, payload }
+        }
         let entry = clipEntryForWire(raw, HISTORY_ENTRY_BYTES)
         let bytes = wireBytesOf(entry)
         while (bytes > HISTORY_BATCH_BYTES) {

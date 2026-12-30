@@ -46,10 +46,7 @@ export type Layer = {
   readonly dock: ShellView['dock']
   readonly model: ModelNavigation
   readonly asking: Ask | null
-  readonly draft: string
-  readonly caret: number
-  readonly refs: readonly DraftRef[]
-  readonly inputPurpose: ShellView['inputPurpose']
+  readonly composer?: Pick<ShellView, 'draft' | 'caret' | 'refs' | 'inputPurpose'>
 }
 
 export type OverlayControllerDeps = {
@@ -94,22 +91,20 @@ export function createOverlayController(deps: OverlayControllerDeps) {
   let turn: { readonly kind: PageTurn; readonly label: string | null } | null = null
   let sudoPassword = ''
 
-  const layerNow = (): Layer => {
-    const view = deps.getView()
+  const layerNow = (captureDraft = true): Layer => {
+    const { dock, draft, caret, refs, inputPurpose } = deps.getView()
     return {
-      dock: view.dock,
+      dock,
       model: deps.getModels().snapshot(),
       asking: deps.getPrompt().snapshot(),
-      draft: view.draft,
-      caret: view.caret,
-      refs: view.refs,
-      inputPurpose: view.inputPurpose,
+      ...(captureDraft ? { composer: { draft, caret, refs, inputPurpose } } : {}),
     }
   }
 
   const enterLayer = (): void => {
     if (deps.getView().dock.kind === 'input') return
-    layers = [...layers, layerNow()]
+    // 普通面板共享输入框，退层时不能用旧草稿覆盖异步返回的转写。
+    layers = [...layers, layerNow(deps.hasEditingPending())]
   }
 
   const pushLayer = (layer: Layer): void => {
@@ -119,13 +114,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
   const restoreLayer = (layer: Layer): void => {
     deps.getModels().restore(layer.model)
     deps.getPrompt().restore(layer.asking)
-    const view = {
-      ...deps.getView(),
-      draft: layer.draft,
-      caret: layer.caret,
-      refs: layer.refs,
-      inputPurpose: layer.inputPurpose,
-    }
+    const view = { ...deps.getView(), ...layer.composer }
     deps.setView(view)
     if (layer.dock.kind === 'input') {
       deps.commit({ ...view, dock: layer.dock })
@@ -134,11 +123,21 @@ export function createOverlayController(deps: OverlayControllerDeps) {
     if (layer.dock.kind === 'picker') {
       const restoredPicker = layer.dock.picker
       const restoredRoute = activeOverlayRoute(layer.dock)
+      if (restoredRoute === 'voice-config') {
+        deps.getConfigCtl().showVoiceEditor(restoredPicker.selected)
+        return
+      }
+      if (restoredRoute === 'config') {
+        deps.setView(openPicker(view, restoredPicker))
+        deps.getConfigCtl().refreshConfigOnRestore()
+        return
+      }
       deps.commit(openPicker(view, restoredPicker))
       dispatchByOverlayRoute(restoredRoute, {
         'model-editor': () => deps.getModels().showEditor(),
         background: () => deps.getWorkPanel().openBackground(restoredPicker.rows[restoredPicker.selected]?.value),
         collaboration: () => deps.getWorkPanel().openCollaboration(restoredPicker.rows[restoredPicker.selected]?.value),
+        'collaboration-board': () => deps.getWorkPanel().openBoard(restoredPicker.rows[restoredPicker.selected]?.value, restoredPicker.detailTop ?? 0),
         session: () => deps.getDirectory().refresh(),
         'schedule-inbox': () => deps.getScheduleCtl().refreshActiveView(),
         'schedule-list': () => deps.getScheduleCtl().refreshActiveView(),
@@ -167,6 +166,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
   }
 
   const collapseToInput = (): void => {
+    deps.getConfigCtl().clearVoiceEditor()
     layers = []
     collapseDock()
   }
@@ -177,11 +177,15 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       reading.set(view.dock.picker.reader.key, view.dock.picker.reader.top)
     }
     const below = layers.at(-1)
+    if (isOverlayRoute(view.dock, 'voice-config')) deps.getConfigCtl().clearVoiceEditor()
     if (below === undefined) {
       collapseDock()
       return
     }
     layers = layers.slice(0, -1)
+    if (below.dock.kind !== 'picker' || !isOverlayRoute(below.dock, 'collaboration', 'collaboration-board', 'background', 'background-detail')) {
+      collaborationQuery = null
+    }
     restoreLayer(below)
   }
 
@@ -319,7 +323,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
         secret: false,
         value: input.char,
         caret: input.char.length,
-        placeholder: '/resume · /target',
+        placeholder: '/resume · /target · /config',
         submit: (value) => {
           const prompt = deps.getPrompt()
           const trimmed = value.trim()
@@ -364,6 +368,26 @@ export function createOverlayController(deps: OverlayControllerDeps) {
             prompt.close()
             if (deps.workExecuting()) deps.getOpenTaskMenu()
             else deps.commit({ ...deps.getView(), leaving: true })
+            return null
+          }
+          if (word === '/config') {
+            if (trimmed !== '/config') {
+              deps.showToast('认得的用法：/config（不带参数）', 'warn')
+              return null
+            }
+            prompt.close()
+            deps.getModels().cancelOpen()
+            const current = deps.getView()
+            if (!deps.isConnected() || isTargetOffline(current)) {
+              waiting = null
+              configPending.clear()
+              deps.commit(deps.getConfigCtl().buildConfigView(current))
+              return null
+            }
+            waiting = 'config'
+            configPending = new Set(CONFIG_READINGS.map((one) => one.event))
+            deps.commit({ ...current, loading: { command: '/config', label: 'Loading settings…' } })
+            for (const one of CONFIG_READINGS) deps.send(one.command)
             return null
           }
           const latest = deps.getView()
@@ -413,11 +437,6 @@ export function createOverlayController(deps: OverlayControllerDeps) {
 
   const handleActiveOverlayKey = (input: ShellKey): ShellEffect | undefined => {
     const view = deps.getView()
-    if (input.kind === 'escape' && collaborationQuery !== null) {
-      collaborationQuery = null
-      collapseDock()
-      return NONE
-    }
     if (input.kind === 'pickerDetailTop') {
       if (view.dock.kind === 'picker') {
         deps.commit({ ...view, dock: { kind: 'picker', picker: { ...view.dock.picker, detailTop: input.top } } })
@@ -451,10 +470,12 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       }
       if (route === 'config' && input.kind === 'char' && input.char === ' ' && query === '') {
         const selectedVal = picked(view)?.value
-        if (selectedVal !== undefined && CONFIG_SPACE_TOGGLES.has(selectedVal)) {
+        if (selectedVal === 'voice') {
+          deps.getConfigCtl().toggleVoiceInput()
+        } else if (selectedVal !== undefined && CONFIG_SPACE_TOGGLES.has(selectedVal)) {
           deps.getConfigCtl().selectConfigRow(selectedVal)
-          return NONE
         }
+        return NONE
       }
 
       const step = reduceFilterablePickerKey(query, caret, input)
@@ -570,18 +591,22 @@ export function createOverlayController(deps: OverlayControllerDeps) {
     handleArchivedInputKey,
     handleActiveOverlayKey,
     resolveConfigPending: (kind: KernelEvent['kind']): void => {
+      if (!CONFIG_READINGS.some((one) => one.event === kind)) return
       const view = deps.getView()
-      if (waiting === 'config' && CONFIG_READINGS.some((one) => one.event === kind)) {
+      if (waiting === 'config') {
         configPending.delete(kind)
         if (configPending.size === 0) {
           waiting = null
           deps.getConfigCtl().openConfigPicker()
         }
-      } else if (view.loading?.command === '/config' && CONFIG_READINGS.some((one) => one.event === kind)) {
-        if (kind === 'mcp.catalog' || kind === 'web.state' || kind === 'model.catalog') {
-          configPending.delete(kind)
-          if (configPending.size === 0) deps.commit({ ...view, loading: null })
-        }
+        return
+      }
+      if (view.loading?.command === '/config') {
+        configPending.delete(kind)
+        if (configPending.size === 0) deps.commit({ ...view, loading: null })
+      }
+      if (isOverlayRoute(deps.getView().dock, 'config')) {
+        deps.getConfigCtl().refreshConfigPicker()
       }
     },
     onSkillsCatalog: (): void => {
@@ -668,13 +693,14 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       collaborationQuery = null
       layers = []
       const view = deps.getView()
-      if (isOverlayRoute(view.dock, 'collaboration', 'collaboration-records')) {
+      if (isOverlayRoute(view.dock, 'collaboration', 'collaboration-board', 'collaboration-records', 'background', 'background-detail')) {
         deps.setView({ ...view, dock: { kind: 'input' } })
       }
       deps.getWorkPanel().clearPositions()
       deps.getModels().clearTarget()
     },
     resetForTargetSwitch: (): void => {
+      deps.getConfigCtl().clearVoiceEditor()
       sudoPassword = ''
       waiting = null
       configPending.clear()

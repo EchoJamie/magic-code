@@ -500,13 +500,22 @@ function readFullEntryText(
   return { text: row.content_text ?? '', blobTruncatedBytes: 0, sourceLabel: 'content_text' }
 }
 
-function summarizeToolArgs(name: string, args: Record<string, unknown> | undefined): string {
-  if (args === undefined) return ''
-  const str = (key: string): string | undefined => {
+function stringArgs(args: Readonly<Record<string, unknown>>) {
+  return (key: string): string | undefined => {
     const value = args[key]
     return typeof value === 'string' && value.length > 0 ? value : undefined
   }
+}
+
+export function toolActivityDetail(name: string, args: Readonly<Record<string, unknown>> | undefined): string | undefined {
+  if (args === undefined) return ''
+  const str = stringArgs(args)
   switch (name) {
+    case 'board': {
+      const action = str('action') ?? ''
+      if (action === 'tasks') return `tasks:${str('op') ?? ''}`
+      return action
+    }
     case 'exec': {
       const cmd = str('command') ?? str('cmd') ?? ''
       const suffix = args['background'] === true ? ' [bg]' : ''
@@ -548,14 +557,6 @@ function summarizeToolArgs(name: string, args: Record<string, unknown> | undefin
       const count = Array.isArray(args['steps']) ? ` (${args['steps'].length} steps)` : ''
       return `${action}${count}`
     }
-    case 'history_read': {
-      if (typeof args['entry'] === 'number') {
-        const off = typeof args['offset'] === 'number' ? ` offset=${args['offset']}` : ''
-        return `entry=#${args['entry']}${off}`
-      }
-      if (typeof args['before'] === 'number') return `before=#${args['before']}`
-      return ''
-    }
     case 'agent': {
       const action = str('action') ?? ''
       const member = str('name')
@@ -567,19 +568,6 @@ function summarizeToolArgs(name: string, args: Record<string, unknown> | undefin
       const tail = flags.length > 0 ? ` [${flags.join(',')}]` : ''
       return `${action}${member ? ` @${member}` : ''}${tail}`
     }
-    case 'board': {
-      const action = str('action') ?? ''
-      if (action === 'tasks') return `tasks:${str('op') ?? ''}`
-      if (action === 'post') return `post "${truncateChars(singleLine(str('content') ?? ''), 80)}"`
-      if (action === 'read' && typeof args['since'] === 'number') return `read since=#${args['since']}`
-      return action
-    }
-    case 'background': {
-      const action = str('action') ?? ''
-      if (str('id')) return `${action} ${str('id')}`
-      if (Array.isArray(args['ids'])) return `${action} [${args['ids'].map(String).join(',')}]`
-      return action
-    }
     case 'worktree': {
       const action = str('action') ?? ''
       const detail = str('branch') ?? str('alias') ?? str('target') ?? str('repo')
@@ -589,8 +577,35 @@ function summarizeToolArgs(name: string, args: Record<string, unknown> | undefin
       return truncateChars(singleLine(str('query') ?? ''), MAX_TOOL_ARG_CHARS)
     case 'web_fetch':
       return truncateChars(str('url') ?? '', MAX_TOOL_ARG_CHARS)
+  }
+}
+
+function summarizeToolArgs(name: string, args: Record<string, unknown> | undefined): string {
+  if (args === undefined) return ''
+  const str = stringArgs(args)
+  switch (name) {
+    case 'history_read': {
+      if (typeof args['entry'] === 'number') {
+        const off = typeof args['offset'] === 'number' ? ` offset=${args['offset']}` : ''
+        return `entry=#${args['entry']}${off}`
+      }
+      if (typeof args['before'] === 'number') return `before=#${args['before']}`
+      return ''
+    }
+    case 'board': {
+      const action = str('action') ?? ''
+      if (action === 'post') return `post "${truncateChars(singleLine(str('content') ?? ''), 80)}"`
+      if (action === 'read' && typeof args['since'] === 'number') return `read since=#${args['since']}`
+      return toolActivityDetail(name, args) ?? ''
+    }
+    case 'background': {
+      const action = str('action') ?? ''
+      if (str('id')) return `${action} ${str('id')}`
+      if (Array.isArray(args['ids'])) return `${action} [${args['ids'].map(String).join(',')}]`
+      return action
+    }
     default:
-      return truncateChars(singleLine(JSON.stringify(args)), 100)
+      return toolActivityDetail(name, args) ?? truncateChars(singleLine(JSON.stringify(args)), 100)
   }
 }
 

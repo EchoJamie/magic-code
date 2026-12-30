@@ -205,6 +205,7 @@ async function runTurn(
     let text = ''
     /** 思考通道的正文——随助手载荷保存，供同源模型回传。 */
     let thinking = ''
+    let reasoningMs = 0
     /** 本轮的聚合结果——超限重发时会被下一次调用覆盖（上一次的结论已作废）。 */
     let result: ModelResult
     /** 超限重发**只给一次机会**——压完还超限就是真塞不下了。 */
@@ -238,6 +239,8 @@ async function runTurn(
 
       text = ''
       thinking = ''
+      reasoningMs = 0
+      let thinkingAt: number | undefined
       let errored = false
       let tier: ModelErrorTier | undefined
 
@@ -246,7 +249,13 @@ async function runTurn(
         sink.emit(event)
 
         if (event.kind === 'model.delta' && event.data.channel === 'text') text += event.data.text
-        if (event.kind === 'model.delta' && event.data.channel === 'thinking') thinking += event.data.text
+        if (event.kind === 'model.delta' && event.data.channel === 'thinking') {
+          thinkingAt ??= event.at
+          thinking += event.data.text
+        } else if (thinkingAt !== undefined && (event.kind === 'model.delta' || event.kind === 'model.call.end')) {
+          reasoningMs += event.at - thinkingAt
+          thinkingAt = undefined
+        }
         // 用量过账（压缩阈值读数）与回执偿还都在账务模块里（`onStreamEvent`：判「这次请求
         // 真回来了」并报收）；`model.error` 是本轮定论信号（不变式 ④：其后无事件）。
         // ⚠️ 每条事件只过账一次（避免同一段里重复落账）。
@@ -307,6 +316,7 @@ async function runTurn(
           text,
           thinking.length === 0 && result.reasoningState === undefined ? undefined : {
             reasoning: thinking,
+            ...(reasoningMs > 0 ? { reasoningMs } : {}),
             ...(result.reasoningState === undefined ? {} : { reasoningState: result.reasoningState }),
             ...(calls.length > 0 ? { hasToolCalls: true as const } : {}),
           },

@@ -19,6 +19,7 @@
  * **原样回填**——再缀一个名分，屏上就成了「写入失败：写入失败（path）：…」。
  */
 
+import { editPatch } from '@magic/content'
 import type { ReadResult } from '@magic/protocol'
 import {
   byteLength,
@@ -400,8 +401,8 @@ export function defineEditTool(): ToolDefinition {
         const { sandbox } = codingToolContext(ctx)
         if (mode === 'single' && sandbox.edit !== undefined) {
           const first = edits[0]!
-          await sandbox.edit(path, first.old, first.new)
-          return { ok: true, output: editDoneOutput(path) }
+          const line = await sandbox.edit(path, first.old, first.new)
+          return { ok: true, output: editDoneOutput(path), editPatch: editPatch(first.old, first.new, line) }
         }
         const read = await readForEdit(sandbox, path, ctx.signal)
         if (!read.ok) return refused(read.output)
@@ -412,7 +413,7 @@ export function defineEditTool(): ToolDefinition {
         if (ctx.signal?.aborted) return refused('已取消——文件未改')
         await sandbox.write(path, { text: applied.text }, { expectedContent: read.content })
 
-        return { ok: true, output: editDoneOutput(path, edits.length) }
+        return { ok: true, output: editDoneOutput(path, edits.length), editPatch: editPatch(read.content, applied.text) }
       } catch (error) {
         /**
          * 原文照回填（不再缀 `编辑失败：`）——**这一支原先形制不一样**：读 / 写 / 列目录

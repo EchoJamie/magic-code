@@ -447,7 +447,7 @@ describe('进程单例锁、Socket 权限、RunWire 帧完整性与宿主启动�
     expect((wireReceived[0] as Extract<ClientToManager, { t: 'cmd' }>).cmd).toMatchObject({ type: 'input.submit', text: largeText })
     expect((wireReceived[1] as Extract<ClientToManager, { t: 'cmd' }>).cmd).toMatchObject({ type: 'input.submit', ref: 'large-2' })
 
-    // 2) Manager hello.diagnostics / hello.switch / welcome.preferences / brokenProjectRules
+    // 2) Manager hello.diagnostics / hello.switch / brokenProjectRules（不再下发偏好字段）
     const fakeRulesProvider: RulesProvider = {
       create: () => ({
         load: async () => ({
@@ -498,7 +498,6 @@ describe('进程单例锁、Socket 权限、RunWire 帧完整性与宿主启动�
     })
     expect(okClient).toBeDefined()
     cleanups.push(() => okClient!.close())
-    expect(okClient!.preferences).toEqual({ theme: { preset: 'crisp-obsidian', mode: 'dark' }, inputMode: 'insert' })
     expect(okClient!.workContext?.brokenProjectRules).toBe(1)
     expect(okClient!.workContext?.model).toEqual({ choice: 'cantrip', provider: 'local', model: 'm-fast', contextWindow: null })
     expect(loadConfig({ magic: sb.magic }).config).toMatchObject({ debugMode: false, logLevel: 'warn' })

@@ -9,9 +9,26 @@ import { Badge } from '../primitives/Badge.tsx'
 export type ContextStripProps = {
   readonly view: ShellView
   readonly columns: number
+  readonly hideCollabStrip?: boolean | undefined
 }
 
-export function ContextStrip({ view, columns }: ContextStripProps) {
+/** Exact line count matching `<ContextStrip />` (I4 single height truth). */
+export function contextStripLinesOf(
+  view: ShellView,
+  options: { readonly hideCollabStrip?: boolean | undefined } = {},
+): number {
+  const hasGoal = view.goal != null
+  const bgCount = view.background?.commands.length ?? 0
+  const hasBg = view.background?.unknown === true || bgCount > 0
+  const tasks = view.collaboration?.tasks ?? []
+  const workers = (view.collaboration?.members ?? []).filter((m) => m.member.name !== 'coordinator')
+  const hasCollab = view.collaboration?.collabId !== undefined &&
+    (workers.length > 0 || tasks.length > 0 || (view.collaboration?.messages.length ?? 0) > 0)
+  const showCollabOrBg = options.hideCollabStrip === true ? false : (hasCollab || hasBg)
+  return (hasGoal ? 1 : 0) + (showCollabOrBg ? 1 : 0) + view.queued.length
+}
+
+export function ContextStrip({ view, columns, hideCollabStrip = false }: ContextStripProps) {
   const theme = useTheme()
   const goal = view.goal
   const hasGoal = goal != null
@@ -34,8 +51,9 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
   const workers = (view.collaboration?.members ?? []).filter((m) => m.member.name !== 'coordinator')
   const hasCollab = view.collaboration?.collabId !== undefined &&
     (workers.length > 0 || tasks.length > 0 || (view.collaboration?.messages.length ?? 0) > 0)
+  const showCollabOrBg = !hideCollabStrip && (hasCollab || hasBg)
 
-  if (!hasQueue && !hasGoal && !hasBg && !hasCollab) return null
+  if (!hasQueue && !hasGoal && !showCollabOrBg) return null
 
   const goalElapsedText = goal != null ? durationText(goalElapsedMs(goal, nowMs)) : ''
   const goalTone = goal?.status === 'paused' ? 'warn' : goal?.status === 'done' ? 'ok' : 'purple'
@@ -63,7 +81,7 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
         </Box>
       ) : null}
 
-      {hasCollab || hasBg ? (
+      {showCollabOrBg ? (
         <Box flexDirection="row" justifyContent="space-between">
           <Box flexDirection="row" gap={2} flexGrow={1}>
             {member !== undefined ? (

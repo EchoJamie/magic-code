@@ -1,6 +1,6 @@
 /**
  * 连接态工作配置命令：在管理者（工作侧）统一查询／保存 `config.json`，
- * 不创建会话也不拉起执行者，与客户端本机的 `prefs.set`（`preferences.json`）彻底拆分。
+ * 不创建会话也不拉起执行者；个人偏好（`preferences.json`）由客户端本机直接读写。
  */
 import {
   CONFIG_FILE_NAME,
@@ -16,7 +16,7 @@ import { configStamp, loadConfig } from '../../state/index.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
 import { createSettings } from '../../state/settings.ts'
 import { createWorkEnvironment } from '../../state/work-environment.ts'
-import { modelCatalog, providerCatalog } from '../../state/observation.ts'
+import { modelCatalog, providerCatalog, tierForModel } from '../../state/observation.ts'
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
 
@@ -98,7 +98,7 @@ export function installSettingsCommands(ctx: ManagerContext): {
     if (providerConfig === undefined) return undefined
     const resolved = resolveConnection({ providerId: saved.modelProvider, config: providerConfig, env: settingsEnvironmentOf(conn) })
     return {
-      choice: loaded.config.defaultTier ?? 'spell',
+      choice: saved.modelChoice ?? tierForModel(loaded.config.models, saved.modelProvider, saved.model, loaded.config.defaultTier),
       provider: saved.modelProvider,
       model: saved.model,
       protocol: resolved.config.protocol ?? 'responses',

@@ -30,6 +30,8 @@ function fallbackTitleOf(source: Picker['source']): string {
       return 'Models'
     case 'model-detail':
       return 'Model Details'
+    case 'voice-config':
+      return '语音输入'
     case 'model-editor':
       return 'Edit Model'
     case 'model-manual':
@@ -51,11 +53,7 @@ export function modelManagerOverlayHeight(picker: Picker, columns: number, rows:
   return computePanelLayout(picker, columns, rows, { activeBadge: 'active' }).totalHeight
 }
 
-/**
- * `/model manage` / `/connect` Multi-level Model & Provider Manager inline panel:
- * covers `model`, `model-detail`, `model-manual`, `model-editor`, `models-dev`, `provider`,
- * `provider-detail`, and `vendor`.
- */
+/** 模型连接和语音转写服务共用同一套表单与高度计算。 */
 export function ModelManagerOverlay({ picker, columns, rows }: ModelManagerOverlayProps) {
   const layout = computePanelLayout(picker, columns, rows, { activeBadge: 'active' })
   const hasFilter = picker.filter !== undefined

@@ -174,6 +174,11 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
     return run !== undefined && (run.state === 'running' || run.state === 'waiting' || run.state === 'stopping')
   }
 
+  function resumeMember(member: CollabMember, at: Timestamp) {
+    if (member.state === 'working') return member
+    return records.updateMemberState(member.sessionId, { state: 'working', at, lastError: null })!
+  }
+
   return {
     async request(actorSession: SessionId, req: WorkCoordinationRequest): Promise<WorkCoordinationReply> {
       if (closing || !host.accepting()) {
@@ -192,6 +197,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
     },
 
     view,
+    resumeMember,
 
     async command(session: SessionId, cmd: CollaborationCommand): Promise<CollaborationView> {
       if (cmd.type === 'collaboration.read') {
@@ -212,12 +218,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
         case 'collaboration.input': {
           const targetSession = cmd.member ?? found?.collabId ?? session
           const targetMember = records.getMemberBySession(targetSession)
-          if (targetMember !== undefined && targetMember.state !== 'working') {
-            records.updateMemberState(targetSession, { state: 'working', at, lastError: null })
-          }
-          if (targetMember !== undefined) {
-            host.start(records.getMemberBySession(targetSession) ?? targetMember)
-          }
+          if (targetMember) host.start(resumeMember(targetMember, at))
           host.input(targetSession, cmd.input)
           host.changed()
           return view(session, cmd.member)

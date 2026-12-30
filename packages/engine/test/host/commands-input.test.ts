@@ -1,5 +1,5 @@
 /** 输入管理命令（commands-input）：覆盖 withdraw / edit / retry / continue / consume 全分支回执语义。 */
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { makeFauxRecords } from '@magic/faux'
 import type { ClientToManager, Command, KernelEvent } from '@magic/protocol'
 import type { Link, Wire } from '../../src/index.ts'
@@ -8,11 +8,12 @@ import type { Executor } from '../../src/host/executor-control.ts'
 import { installInputCommands } from '../../src/host/manager/commands-input.ts'
 import type { ManagerContext } from '../../src/host/manager/context.ts'
 
-function makeHarness(options: { readonly spawnAvailable?: boolean } = {}) {
+function makeHarness(options: { readonly spawnAvailable?: boolean; readonly live?: Executor } = {}) {
   const records = makeFauxRecords()
   const sent: Wire[] = []
   const delivered: Command[] = []
   const bound: ClientConn[] = []
+  const pushRuns = mock(() => {})
   const fakeExecutor = { executionId: 'exec-1' } as unknown as Executor
   const link: Link<ClientToManager> = {
     send: (message) => {
@@ -35,6 +36,7 @@ function makeHarness(options: { readonly spawnAvailable?: boolean } = {}) {
   } as unknown as ClientConn
   const ctx = {
     now: () => 100,
+    pushRuns,
     store: {
       serviceFor: () => records,
       hasSession: () => false,
@@ -45,7 +47,7 @@ function makeHarness(options: { readonly spawnAvailable?: boolean } = {}) {
       },
       blobs: records.blobs,
     },
-    liveOf: () => undefined,
+    liveOf: () => options.live,
     spawn: () => (options.spawnAvailable === false ? undefined : fakeExecutor),
     connections: {
       bind: (c: ClientConn) => { bound.push(c) },
@@ -60,11 +62,22 @@ function makeHarness(options: { readonly spawnAvailable?: boolean } = {}) {
         ? [wire.event as Extract<KernelEvent, { readonly kind: 'input.pending' }>]
         : [],
     )
-  return { records, conn, handleInputManage, pendingEvents, delivered, bound }
+  return { records, conn, handleInputManage, pendingEvents, delivered, bound, pushRuns }
 }
 
+test('终端撤回伴侣输入时，仅成功撤回才结束发送回执', async () => {
+  const settle = mock(() => {})
+  const live = { companionInputs: new Map([['q1', settle]]) } as unknown as Executor
+  const { records, conn, handleInputManage } = makeHarness({ live })
+  records.inputs.accept({ text: '继续', ref: 'q1' }, 1)
+  await handleInputManage(conn, { type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 1 })
+  expect(settle).not.toHaveBeenCalled()
+  await handleInputManage(conn, { type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 0 })
+  expect(settle).toHaveBeenCalledWith('输入已撤回')
+})
+
 test('withdraw 成功将账本迁至 withdrawn、附带 withdrawnRefs 且不发送 note；单条与多条均如此', async () => {
-  const { records, conn, handleInputManage, pendingEvents } = makeHarness()
+  const { records, conn, handleInputManage, pendingEvents, pushRuns } = makeHarness()
   records.inputs.accept({ text: '第一条', ref: 'q1' }, 1)
   records.inputs.accept({ text: '第二条', ref: 'q2' }, 2)
 
@@ -83,10 +96,11 @@ test('withdraw 成功将账本迁至 withdrawn、附带 withdrawnRefs 且不发�
   expect('note' in second.data).toBe(false)
   expect(second.data.withdrawnRefs).toEqual(['q2'])
   expect(second.data.inputs).toEqual([])
+  expect(pushRuns).toHaveBeenCalledTimes(2)
 })
 
 test('withdraw 插入胜出（已消费或 revision 变化）时不附带 withdrawnRefs 且不发送任何 note', async () => {
-  const { records, conn, handleInputManage, pendingEvents } = makeHarness()
+  const { records, conn, handleInputManage, pendingEvents, pushRuns } = makeHarness()
   records.inputs.accept({ text: '已消费输入', ref: 'q1' }, 1)
   records.inputs.consume('q1', 0, { kind: 'user', at: 2, content: { text: '已消费输入' } })
 
@@ -97,6 +111,7 @@ test('withdraw 插入胜出（已消费或 revision 变化）时不附带 withdr
   expect('note' in event.data).toBe(false)
   expect(event.data.withdrawnRefs).toBeUndefined()
   expect('withdrawnRefs' in event.data).toBe(false)
+  expect(pushRuns).not.toHaveBeenCalled()
 })
 
 test('edit 覆盖成功、版本冲突、跨会话笔记校验与图片物化失败 catch 路径', async () => {
@@ -159,7 +174,7 @@ test('edit 覆盖成功、版本冲突、跨会话笔记校验与图片物化失
 })
 
 test('retry 覆盖 executing 副作用警告、pending 失败、rejected、非法状态、版本冲突与执行者不可用', async () => {
-  const { records, conn, handleInputManage, pendingEvents, delivered } = makeHarness()
+  const { records, conn, handleInputManage, pendingEvents, delivered, pushRuns } = makeHarness()
 
   // 1) failedFrom === 'executing'
   records.inputs.accept({ text: 'exec-fail', ref: 'r-exec' }, 1)
@@ -191,6 +206,7 @@ test('retry 覆盖 executing 副作用警告、pending 失败、rejected、非�
   // 5) revision 过期
   await handleInputManage(conn, { type: 'input.manage', action: 'retry', ref: 'r-wait', revision: 99 })
   expect(pendingEvents().at(-1)?.data.note).toBe('输入已消费或已改变，未重试')
+  expect(pushRuns).toHaveBeenCalledTimes(3)
 
   // 6) 执行者不可用
   const noExec = makeHarness({ spawnAvailable: false })

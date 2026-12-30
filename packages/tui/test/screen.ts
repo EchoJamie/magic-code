@@ -24,7 +24,7 @@
 
 import chalk from 'chalk'
 import { createElement as h } from 'react'
-import type { Command, GitStateEventData, KernelEvent, RunRow, RunSnapshot, SessionId, StatusLineConfig, StopScope } from '@magic/protocol'
+import type { Command, GitStateEventData, InputMode, KernelEvent, RunRow, RunSnapshot, SessionId, StatusLineConfig, StopScope } from '@magic/protocol'
 import { event } from './events.ts'
 import { MAGIC_WORDMARK } from '../src/theme/tokens.ts'
 import { AppView } from '../src/components/app.ts'
@@ -364,6 +364,8 @@ export type StageOptions = {
   readonly statusLine?: StatusLineConfig | undefined
   /** **减少动效**（`MagicConfig.motion.reduced`）——不给＝没开。 */
   readonly spinnerStyle?: import("@magic/protocol").SpinnerStyle
+  readonly inputMode?: InputMode | undefined
+  readonly preferences?: import('../src/preferences-store.ts').PreferencesPort | undefined
   readonly gitState?: GitStateEventData | null | undefined
   readonly pasteClipboardImage?: import('../src/shell.ts').ShellOptions['pasteClipboardImage'] | undefined
   readonly saveExportedImage?: import('../src/shell.ts').ShellOptions['saveExportedImage'] | undefined
@@ -413,6 +415,8 @@ export function createStage(options: StageOptions = {}): Stage {
     magicBase: options.magicBase ?? '/test/.magic',
     statusLine: options.statusLine,
     spinnerStyle: options.spinnerStyle,
+    inputMode: options.inputMode,
+    preferences: options.preferences,
     ...(options.gitState === undefined ? {} : { gitState: options.gitState }),
     ...(options.pasteClipboardImage === undefined ? {} : { pasteClipboardImage: options.pasteClipboardImage }),
     ...(options.saveExportedImage === undefined ? {} : { saveExportedImage: options.saveExportedImage }),

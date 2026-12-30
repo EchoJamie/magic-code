@@ -22,6 +22,8 @@ export type Executor = {
   exited: boolean
   /** 当前**写连接**：第一个绑定它的窗口；写者断开释放，后来者接管写位。 */
   writerConn?: number
+  /** 空闲提交等待回执，排队提交只在实际消费时发布转正及启用目标。 */
+  companionInputs?: Map<string, (error?: string) => void>
   readonly link: Link<ExecutorToManager>
   /** 诊断留痕（manager DiagnosticLog 的定向计数通道；发送失败/超时类在此分计）。 */
   readonly diagnostic: (level: 'debug' | 'warn' | 'error', event: string, data?: Record<string, unknown>) => void

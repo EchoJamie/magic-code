@@ -691,6 +691,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     committedText: string,
     committedRefs: readonly string[] | undefined,
   ): Promise<void> {
+    if (committedInput.goal && goalGate) sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current() }))
     if (!hooks.has('afterUserEntry')) return
     const entryOrigin = resolveTurnOrigin(committedInput)
     const entryOriginId = committedInput.originId

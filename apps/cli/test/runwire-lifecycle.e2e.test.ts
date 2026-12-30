@@ -28,7 +28,7 @@ async function pidsOf(mark: string): Promise<readonly number[]> {
     .filter((pid) => Number.isInteger(pid) && pid > 0)
 }
 
-test('RunWire 四项启动契约（hello.diagnostics、welcome.refuse、welcome.preferences、brokenProjectRules）与断连重连恢复', async () => {
+test('RunWire 启动契约（hello.diagnostics、welcome.refuse、brokenProjectRules）、本机 preferences.json 与断连重连恢复', async () => {
   const runs = tempDir('magic-runwire-e2e-')
   const fixture = startFixture({
     turns: [
@@ -82,7 +82,7 @@ test('RunWire 四项启动契约（hello.diagnostics、welcome.refuse、welcome.
     expect(refusedClosed.exit.by).toBe('app')
     expect(refusedClosed.exit.code).toBe(1)
 
-    // 2. 启动 PTY 携带 --debug --log-level trace（hello.diagnostics）并接收 welcome.preferences & brokenProjectRules
+    // 2. 启动 PTY 携带 --debug --log-level trace（hello.diagnostics），读取本机 preferences.json & brokenProjectRules
     ui = await createUiSession({
       label: 'runwire-startup',
       artifacts: runs,
@@ -100,7 +100,7 @@ test('RunWire 四项启动契约（hello.diagnostics、welcome.refuse、welcome.
     expect(savedCfg.debugMode).toBe(true)
     expect(savedCfg.logLevel).toBe('trace')
     expect(ui.rawText()).toContain('项目规约里有 1 条没能加载')
-    // welcome.preferences.experimental.voice 启用焦点上报且无行规程回显
+    // 本机 preferences.json 中的 experimental.voice 启用焦点上报且无行规程回显
     expect(ui.rawText()).toContain('\u001b[?1004h')
     expect(ui.rawText()).not.toContain('^[[I')
 

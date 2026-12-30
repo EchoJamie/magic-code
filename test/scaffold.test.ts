@@ -1,5 +1,5 @@
 /**
- * 仓库级架构与测试红线守卫（5 包 + 2 TS App + test/faux · 两层测试体系）。
+ * 仓库级架构与测试红线守卫（6 包 + 2 TS App + test/faux · 两层测试体系）。
  *
  * 三条硬红线：
  * 1. 严格单向 DAG、公开 exports 与 SQLite / blobs 写权归属；
@@ -21,10 +21,11 @@ const TEST_ROOTS = ['test', 'packages', 'apps'] as const
 /** workspace 包表：值为该包生产面（`dependencies` / `peerDependencies` / `src/`）许可的 `@magic/*` 依赖。 */
 const PACKAGE_TABLE: Record<string, readonly string[]> = {
   '@magic/protocol': [],
+  '@magic/content': [],
   '@magic/agent-core': ['@magic/protocol'],
-  '@magic/coding': ['@magic/protocol', '@magic/agent-core'],
-  '@magic/engine': ['@magic/protocol', '@magic/agent-core'],
-  '@magic/tui': ['@magic/protocol'],
+  '@magic/coding': ['@magic/protocol', '@magic/agent-core', '@magic/content'],
+  '@magic/engine': ['@magic/protocol', '@magic/agent-core', '@magic/content'],
+  '@magic/tui': ['@magic/protocol', '@magic/content'],
   '@magic/engine-app': ['@magic/protocol', '@magic/agent-core', '@magic/coding', '@magic/engine'],
   '@magic/cli': ['@magic/protocol', '@magic/tui'],
   '@magic/faux': ['@magic/protocol', '@magic/agent-core', '@magic/coding'],
@@ -32,7 +33,8 @@ const PACKAGE_TABLE: Record<string, readonly string[]> = {
 
 /** 许可外部库：非 `@magic/*` 的运行时依赖与对等依赖白名单。 */
 const ALLOWED_EXTERNAL: Record<string, readonly string[]> = {
-  '@magic/engine': ['undici'],
+  '@magic/engine': ['undici', 'mermaid-glyph', '@dagrejs/dagre'],
+  '@magic/content': ['marked', 'lowlight', 'diff'],
   '@magic/agent-core': [
     'ai',
     '@ai-sdk/openai-compatible',
@@ -40,7 +42,7 @@ const ALLOWED_EXTERNAL: Record<string, readonly string[]> = {
     '@ai-sdk/anthropic',
     '@modelcontextprotocol/sdk',
   ],
-  '@magic/tui': ['ink', 'react', 'wrap-ansi', 'string-width', 'mermaid-glyph', 'marked', 'lowlight', 'diff'],
+  '@magic/tui': ['ink', 'react', 'wrap-ansi', 'string-width', 'mermaid-glyph'],
 }
 
 const TEST_ONLY_DEP = '@magic/faux'
@@ -594,9 +596,9 @@ function countE2eScenariosInFile(
   return { count, unresolvedLoops }
 }
 
-// ══ 红线 ①：5 包 + 2 TS App + test/faux 严格单向 DAG ════════════════════
+// ══ 红线 ①：6 包 + 2 TS App + test/faux 严格单向 DAG ════════════════════
 
-describe('红线 ①：5 包 + 2 TS App + test/faux 严格单向 DAG', () => {
+describe('红线 ①：6 包 + 2 TS App + test/faux 严格单向 DAG', () => {
   test('存在的 workspace 包皆在包表内且无多余占位', () => {
     const found = packagesOf()
     expect(found.length).toBe(Object.keys(PACKAGE_TABLE).length)
@@ -649,7 +651,7 @@ describe('红线 ①：5 包 + 2 TS App + test/faux 严格单向 DAG', () => {
   test('AST 双轨扫描：各包源码与测试引用不越出 DAG 与相对路径边界', async () => {
     expect(allowedMagicDeps('@magic/engine')).not.toContain('@magic/coding')
     expect(allowedMagicDeps('@magic/engine')).not.toContain('@magic/tui')
-    expect(allowedMagicDeps('@magic/tui')).toEqual(['@magic/protocol'])
+    expect(allowedMagicDeps('@magic/tui')).toEqual(['@magic/protocol', '@magic/content'])
     expect(allowedMagicDeps('@magic/cli')).toEqual(['@magic/protocol', '@magic/tui'])
     expect(allowedMagicDeps('@magic/engine-app')).not.toContain('@magic/tui')
     expect(allowedMagicDeps('@magic/engine-app')).not.toContain('@magic/cli')
@@ -967,9 +969,10 @@ describe('版本一致性', () => {
     expect(swVersion).toBe(root.version)
     expect(swBuild).toBe('')
 
-    const pbx = readFileSync(join(ROOT, 'apps/macos/MagicCode.xcodeproj/project.pbxproj'), 'utf8')
-    const marketingVersions = [...pbx.matchAll(/MARKETING_VERSION = "([^"]+)";/g)].map((m) => m[1])
-    expect(marketingVersions.length).toBeGreaterThan(0)
-    expect(new Set(marketingVersions)).toEqual(new Set([root.version]))
+    for (const project of ['MagicCode', 'MagicMobile']) {
+      const pbx = readFileSync(join(ROOT, 'apps/apple', project + '.xcodeproj/project.pbxproj'), 'utf8')
+      const versions = [...pbx.matchAll(/MARKETING_VERSION = "?([^";]+)"?;/g)].map((m) => m[1])
+      expect(new Set(versions)).toEqual(new Set([root.version]))
+    }
   })
 })

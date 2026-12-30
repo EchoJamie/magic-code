@@ -4,7 +4,7 @@
 > **基线**：`develop`（`28ab29f`，已含 `feat/work-graph-goal` 与 `feat/worktree` 全部合并）  
 > **功能分支**：`feat/macos-app-redesign`  
 > **版本线与协议**：`0.2.0` / `NATIVE_PROTOCOL = 2`（见 `package.json`、`packages/contracts/src/conversation/native.ts`）  
-> **阅读定位**：本文档为自包含的工程实施与验收依据，跨设备协同开发请以本文档及仓内现状源码为准。
+> **阅读定位**：本文保留 `0.2.0` 阶段的历史方案。当前原生双端设计见 Linear [MAGIC-40](https://linear.app/echojamie/issue/MAGIC-40)，构建与操作见[原生客户端说明](../apps/apple/README.md)。
 
 ---
 

@@ -1,5 +1,13 @@
 import { appendFileSync } from 'node:fs'
-import type { Command, ControlTransport, SessionId } from '@magic/protocol'
+import {
+  applyPreferencesPatch,
+  formatPreferencesPatchSummary,
+  publicVoiceConfig,
+  type Command,
+  type ControlTransport,
+  type SessionId,
+  type UserPreferences,
+} from '@magic/protocol'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
 import { modelLabel } from './boards/capabilities/models.ts'
 import { currentMember } from './boards/conversation/work-graph.ts'
@@ -10,7 +18,7 @@ import { replaceWith } from './components/inline.ts'
 import { createBtwController } from './controllers/btw-controller.ts'
 import { createClusterController } from './controllers/cluster-controller.ts'
 import { createComposerController } from './controllers/composer-controller.ts'
-import { createConfigController } from './controllers/config-controller.ts'
+import { createConfigController, type ConfigControllerDeps } from './controllers/config-controller.ts'
 import { createEventRouter } from './controllers/event-router.ts'
 import { createMediaController } from './controllers/media-controller.ts'
 import { createOverlayController } from './controllers/overlay-controller.ts'
@@ -25,6 +33,7 @@ import { createTaskExitController } from './controllers/task-exit-controller.ts'
 import { createVoiceController } from './controllers/voice-controller.ts'
 import { createWorkPanelController } from './controllers/work-panel-controller.ts'
 import type { ShellKey } from './input.ts'
+import type { PreferencesPort, PreferencesUpdateResult } from './preferences-store.ts'
 import { createPrompt } from './prompt.ts'
 import { createSlashRouter } from './shell-commands.ts'
 import { createConnectionControl } from './shell-connection.ts'
@@ -87,7 +96,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           themeMode: options.themeMode,
           spinnerStyle: options.spinnerStyle,
           voiceEnabled: options.voiceEnabled,
+          voiceConfig: options.voiceConfig,
           turnDuration: options.turnDuration,
+          inputMode: options.inputMode,
           workspace: workspaceLabelOf(
             initialTargetContext !== undefined && initialTargetContext.workspace.length > 0
               ? initialTargetContext.workspace
@@ -316,10 +327,121 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       command.type === 'session.rename' ? sessionActions.handleRenameSubmit(command, value) : false,
   })
 
+  const applyPreferencesToView = (prefs: UserPreferences, note?: string, explicitThemeMode = false): void => {
+    const current = view
+    const held = isOverlayRoute(current.dock, 'statusline')
+      ? 'statusline'
+      : isOverlayRoute(current.dock, 'config', 'voice-config')
+        ? 'config'
+        : null
+    const nextInputMode = prefs.inputMode ?? 'queue'
+    const nextThemeMode =
+      prefs.theme?.mode ??
+      (!explicitThemeMode && (current.themeMode === 'ansi' || current.themeMode === 'no-color')
+        ? current.themeMode
+        : 'auto')
+    let next: ShellView = {
+      ...current,
+      statusLine: prefs.statusLine,
+      themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
+      themeMode: nextThemeMode,
+      spinnerStyle: prefs.motion?.style ?? 'starburst',
+      voiceEnabled: prefs.experimental?.voice === true,
+      voiceConfig: publicVoiceConfig(prefs.voice, process.env),
+      turnDuration: prefs.turnDuration ?? 'elapsed',
+      inputMode: nextInputMode,
+    }
+    if (held === 'statusline') {
+      const selected =
+        picked(current)?.value === undefined ? 0 : current.dock.kind === 'picker' ? current.dock.picker.selected : 0
+      next = configCtl.buildStatusLineView(next, selected)
+    } else if (held === 'config') {
+      next = configCtl.refreshedConfigView(next)
+    }
+    if (note !== undefined) next = appendReceipt(next, note)
+    commit(next)
+    submission.setInputMode(nextInputMode)
+  }
+
+  let inMemoryVoice: UserPreferences['voice'] = options.voiceConfig
+  const currentPreferencesSnapshot = (): UserPreferences => ({
+    ...(view.statusLine === undefined ? {} : { statusLine: view.statusLine }),
+    theme: {
+      ...(view.themePreset === 'crisp-obsidian' ? {} : { preset: view.themePreset }),
+      ...(view.themeMode === 'auto' || view.themeMode === 'ansi' || view.themeMode === 'no-color' ? {} : { mode: view.themeMode }),
+    },
+    ...(view.spinnerStyle === 'starburst' ? {} : { motion: { style: view.spinnerStyle } }),
+    ...(view.turnDuration === 'elapsed' ? {} : { turnDuration: view.turnDuration }),
+    ...(view.inputMode === 'queue' ? {} : { inputMode: view.inputMode }),
+    ...(inMemoryVoice ? { voice: inMemoryVoice } : {}),
+    ...(view.voiceEnabled ? { experimental: { voice: true } } : {}),
+  })
+
+  let prefsWatchGeneration = 0
+  const pendingPreferenceUpdates: Parameters<ConfigControllerDeps['updatePreferences']>[] = []
+
+  const drainPreferenceQueue = async (store: PreferencesPort): Promise<void> => {
+    // 队首保留到保存完成，连续切换按上一笔生效后的视图计算。
+    while (pendingPreferenceUpdates.length) {
+      const [input, done] = pendingPreferenceUpdates[0]!
+      const genAtStart = prefsWatchGeneration
+      let summary = '偏好'
+      let result: PreferencesUpdateResult | undefined
+      let failure: string | undefined
+      try {
+        const patch = typeof input === 'function' ? input(view) : input
+        summary = formatPreferencesPatchSummary(patch) || '偏好'
+        result = await store.update(patch)
+        if (disposed) return
+        if (!result.ok) failure = result.reason
+        const explicitThemeMode = result.ok && patch.theme?.mode !== undefined
+        if (prefsWatchGeneration !== genAtStart) {
+          const latest = store.read()
+          if (latest.ok) applyPreferencesToView(latest.preferences, result.note, explicitThemeMode)
+          else commit(appendReceipt(view, `${result.note}；但重新读取偏好文件失败：${latest.error}`))
+        } else if (result.preferences !== undefined) {
+          applyPreferencesToView(result.preferences, result.note, explicitThemeMode)
+        } else {
+          commit(appendReceipt(view, result.note))
+        }
+      } catch (error) {
+        if (disposed) return
+        const reason = error instanceof Error ? error.message : String(error)
+        if (!result) failure = reason
+        commit(appendReceipt(view, `${summary}${result ? '状态同步失败' : '没改成'}——${reason}`))
+      }
+      done?.(failure)
+      pendingPreferenceUpdates.shift()
+    }
+  }
+
+  const updatePreferences: ConfigControllerDeps['updatePreferences'] = (input, done) => {
+    if (disposed) return
+    if (options.preferences !== undefined) {
+      pendingPreferenceUpdates.push([input, done])
+      if (pendingPreferenceUpdates.length === 1) void drainPreferenceQueue(options.preferences)
+      return
+    }
+    const patch = typeof input === 'function' ? input(view) : input
+    const raw = currentPreferencesSnapshot() as Record<string, unknown>
+    const applied = applyPreferencesPatch(raw, patch, 'preferences.json')
+    const summary = formatPreferencesPatchSummary(patch) || '偏好'
+    if (applied.ok) {
+      inMemoryVoice = applied.preferences.voice
+      applyPreferencesToView(applied.preferences, `已更新：${summary}`, patch.theme?.mode !== undefined)
+    } else {
+      commit(appendReceipt(view, `${summary}没改成——${applied.reason}`))
+    }
+    done?.(applied.ok ? undefined : applied.reason)
+  }
+
   const configCtl = createConfigController({
+    isConnected: () => connected,
+    settingsOnly: options.settingsOnly,
     getView: () => view,
     commit,
     send,
+    updatePreferences,
     showToast,
     enterLayer: () => overlay.enterLayer(),
     setWaiting: (next) => overlay.setWaiting(next),
@@ -365,6 +487,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   })
 
   const workPanel = createWorkPanelController({
+    isConnected: () => connected,
     getView: () => view,
     commit,
     send,
@@ -463,6 +586,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     setTurn: (value) => overlay.setTurn(value),
     setCollaborationQuery: (query) => overlay.setCollaborationQuery(query),
     openSchedule: (from) => scheduleCtl.open(from),
+    openPs: (from) => workPanel.openPs(from),
+    openConfigOffline: (from) => configCtl.buildConfigView(from),
     models,
     noteResult,
   })
@@ -638,6 +763,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     clearSessionWait: () => taskExit.clearSessionWait(),
     onModelsOffline: () => models.onTargetOffline('Engine 连接已断开'),
     onBtwOffline: (why) => btw.onDisconnected(why ? `Engine 连接已断开（${why}）` : 'Engine 连接已断开'),
+    refreshConfigIfOpen: () => configCtl.refreshConfigPicker(),
+    refreshConfigView: (next) => configCtl.refreshedConfigView(next),
+    markConfigDisconnected: () => configCtl.markEngineDisconnected(),
+    onConfigDisconnected: () => configCtl.onEngineDisconnected(),
+    onConfigReconnected: () => configCtl.refreshConfigOnReconnect({ skipRepaint: true }),
     lastSubmitRef: () => composer.lastSubmitRef(),
     settleDraft: (ref, keepDraft) => composer.settleDraft(ref, keepDraft),
     restoreQueuedOnOffline: (nextView) => composer.restoreQueuedOnOffline(nextView),
@@ -681,6 +811,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     resetScheduleForTargetSwitch: () => scheduleCtl.resetForTargetSwitch(),
     refreshScheduleIfOpen: () => scheduleCtl.refreshIfOpen(),
     onBtwOffline: (reason) => btw.onDisconnected(reason),
+    refreshConfigIfOpen: () => configCtl.refreshConfigPicker(),
+    refreshConfigView: (next) => configCtl.refreshedConfigView(next),
+    markConfigDisconnected: () => configCtl.markEngineDisconnected(),
+    onConfigDisconnected: () => configCtl.onEngineDisconnected(),
+    onConfigReconnected: () => configCtl.refreshConfigOnReconnect({ skipModelList: true, skipRepaint: true }),
     getModels: () => models,
     getMemory: () => memory,
   })
@@ -697,7 +832,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     memory,
     directory,
     models,
-    configCtl,
     workPanel,
     pathsSkills,
     scheduleCtl,
@@ -732,7 +866,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const key = (input: ShellKey): ShellEffect => {
     targetSync.clearPassiveResetOnKey()
-    if (process.env['MAGIC_STDIN_TRACE'] !== undefined) {
+    if (disposed) return NONE
+    if (input.kind === 'escape' && voice.cancelIfActive()) return NONE
+    if (input.kind === 'voice') return voice.toggleVoice()
+    if (process.env['MAGIC_STDIN_TRACE'] !== undefined && view.dock.kind !== 'prompt' && view.question?.kind !== 'secret-auth') {
       try {
         appendFileSync(
           process.env['MAGIC_STDIN_TRACE'],
@@ -751,9 +888,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (choiceEffect !== undefined) return choiceEffect
 
     if (input.kind !== 'up' && input.kind !== 'down') composer.clearVerticalColumn()
-    if (disposed) return NONE
-    if (input.kind === 'voice') return voice.toggleVoice()
-    if (input.kind === 'escape' && voice.cancelIfRecording()) return NONE
 
     if (input.kind === 'ctrl+r') {
       sessionActions.clearManagementPending()
@@ -797,6 +931,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
 
     if (input.kind !== 'ctrl+c') taskExit.disarmExit()
+
+    if (workPanel.handlePsKey(input)) return NONE
 
     const overlayEffect = overlay.handleActiveOverlayKey(input)
     if (overlayEffect !== undefined) return overlayEffect
@@ -864,12 +1000,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         return NONE
       }
       case 'shift+tab':
-        if (workPanel.switchPs()) return NONE
+        if (workPanel.switchPs(-1)) return NONE
         if (scheduleCtl.switchTab()) return NONE
         if (isOverlayRoute(view.dock, 'session')) directory.toggleArchived()
         return NONE
       case 'tab':
-        if (workPanel.switchPs()) return NONE
+        if (workPanel.switchPs(1)) return NONE
         if (scheduleCtl.switchTab()) return NONE
         if (view.dock.kind === 'input' && composer.isBrowsingHistory()) {
           composer.exitHistoryBrowse()
@@ -968,6 +1104,18 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   options.resumed?.subscribe((gen, snapshot) => targetSync.handleResumed(gen, snapshot))
   options.detached?.(() => targetSync.handleDetached())
 
+  const stopPrefsWatch = options.preferences?.watch?.(
+    (prefs) => {
+      if (!disposed) {
+        prefsWatchGeneration += 1
+        applyPreferencesToView(prefs)
+      }
+    },
+    (error) => {
+      if (!disposed) showToast(`偏好文件热加载失败：${error}`, 'warn')
+    },
+  )
+
   if (options.initialOverlay === 'cluster') clusterCtl.openCluster()
   if (initialTargetContext?.origin.isRemote === true) {
     options.sessionTitleTab?.update(tabTitleOf(view))
@@ -1002,6 +1150,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     dispose: () => {
       btw.close()
       disposed = true
+      pendingPreferenceUpdates.length = 0
       connection.cancelPendingResume()
       models.dispose()
       prompt.clear()
@@ -1015,6 +1164,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       voice.dispose()
       taskExit.dispose()
       unsubscribeTransport()
+      stopPrefsWatch?.()
       unsubscribeCluster?.()
       unsubscribeTargetContext?.()
       unsubscribeTargetStatus?.()

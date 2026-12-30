@@ -1,0 +1,53 @@
+name: Build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: '.bun-version'
+      - run: bun install --frozen-lockfile
+      - name: Import Apple Development identity
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          key="$(openssl rand -hex 32)"
+          security create-keychain -p "$key" "$keychain"
+          security unlock-keychain -p "$key" "$keychain"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -P "$PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$key" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          echo "MAGIC_BUILD_NUMBER=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+      - name: Verify signed Mac app and build Mac packages
+        run: |
+          bun run check:macos
+          bun run build:terminal
+          bun run build:engine
+      - name: Remove signing materials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/signing.p12"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magic-macos-${{ env.MAGIC_BUILD_NUMBER }}
+          path: |
+            .artifacts/macos/Magic Code-*-${{ env.MAGIC_BUILD_NUMBER }}-arm64.dmg
+            .artifacts/macos/magic-terminal-*-${{ env.MAGIC_BUILD_NUMBER }}-arm64.tar.gz
+            .artifacts/macos/magic-engine-*-${{ env.MAGIC_BUILD_NUMBER }}-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

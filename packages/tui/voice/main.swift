@@ -1,16 +1,18 @@
-// magic-voice —— 录音与本地转写
+// magic-voice —— 录音或本地转写
 //
-// 一条进程只做一件事：开着麦克风收一句中文，端侧转成文字，按行吐 JSON 事件。
+// 一条进程只做一件事：用系统识别器转写，或只在本机录制 WAV。
 // 外壳那头（`packages/tui/src/voice.ts`）只读 stdout 的行。
 //
 // 事件（一行一个 JSON 对象）：
 //   {"type":"started"}                       采音已起
 //   {"type":"silence"}                       静音判到，正在收尾
+//   {"type":"recorded", ...}                WAV 已完整写入并关闭
 //   {"type":"final","text":"..."}             最终文字（唯一带正文的一条）
 //   {"type":"error","code":"...","message"?}  失败
 //
 // 用法：
 //   magic-voice                     从麦克风录一句
+//   magic-voice --record <wavPath>  只采音，不调用系统语音识别
 //   magic-voice --file <path>       转写一个音频文件（自测用，不开麦克风）
 //   magic-voice --silence 1200      静音判停的毫秒数
 //   magic-voice --max 60            最长录音秒数
@@ -36,7 +38,7 @@ func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
   let deadline = Date().addingTimeInterval(timeout)
   while Date() < deadline {
     if condition() { return true }
-    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
   }
   return condition()
 }
@@ -50,29 +52,30 @@ func fail(_ code: String, _ message: String? = nil) -> Never {
 
 // —— 参数 ——
 var filePath: String?
+var recordPath: String?
 var listenMode = false
 var silenceMs = 1200
 var maxSeconds = 60.0
-var argumentIndex = 1
-let arguments = CommandLine.arguments
-while argumentIndex < arguments.count {
-  let argument = arguments[argumentIndex]
+var arguments = CommandLine.arguments.dropFirst()
+func value() -> String {
+  guard let arg = arguments.popFirst(), !arg.isEmpty, !arg.hasPrefix("--") else { fail("invalid-args") }
+  return arg
+}
+while let argument = arguments.popFirst() {
   switch argument {
-  case "--file":
-    argumentIndex += 1
-    if argumentIndex < arguments.count { filePath = arguments[argumentIndex] }
+  case "--file", "--record", "--listen":
+    guard filePath == nil, recordPath == nil, !listenMode else { fail("invalid-args") }
+    if argument == "--file" { filePath = value() }
+    else if argument == "--listen" { listenMode = true }
+    else { recordPath = value() }
   case "--silence":
-    argumentIndex += 1
-    if argumentIndex < arguments.count { silenceMs = Int(arguments[argumentIndex]) ?? silenceMs }
-  case "--listen":
-    listenMode = true
+    guard let ms = Int(value()), ms > 0 else { fail("invalid-args") }
+    silenceMs = ms
   case "--max":
-    argumentIndex += 1
-    if argumentIndex < arguments.count { maxSeconds = Double(arguments[argumentIndex]) ?? maxSeconds }
-  default:
-    break
+    guard let seconds = Double(value()), seconds.isFinite, seconds > 0 else { fail("invalid-args") }
+    maxSeconds = seconds
+  default: fail("invalid-args")
   }
-  argumentIndex += 1
 }
 
 // —— 只听按键 ——
@@ -118,10 +121,9 @@ func authorizedRecognizer() -> SFSpeechRecognizer {
   return recognizer
 }
 
-let recognizer = authorizedRecognizer()
-
 // —— 转写一个文件（自测那条路，不开麦克风）——
 if let path = filePath {
+  let recognizer = authorizedRecognizer()
   let request = SFSpeechURLRecognitionRequest(url: URL(fileURLWithPath: path))
   request.requiresOnDeviceRecognition = true
   request.addsPunctuation = true
@@ -142,74 +144,186 @@ if let path = filePath {
   exit(0)
 }
 
-// —— 从麦克风录一句 ——
+// 只采音时不创建语音识别器，也不申请听写权限。
+func authorizeMicrophone() {
+  if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+    var answered = false
+    AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async { answered = true } }
+    if !waitUntil(timeout: 120, { answered }) { fail("auth-timeout") }
+  }
+  switch AVCaptureDevice.authorizationStatus(for: .audio) {
+  case .authorized: break
+  case .restricted: fail("restricted")
+  default: fail("mic-denied")
+  }
+}
+
+/// 音频回调只交付独立副本。重采样、写盘与最后的 WAV 头回填在同一队列完成。
+final class WaveWriter {
+  private let queue = DispatchQueue(label: "magic.voice.writer")
+  private var audioFile: AVAudioFile?
+  private let converter: AVAudioConverter
+  private(set) var peakRms: Float = 0
+  private(set) var writtenFrames: Int64 = 0
+  private(set) var failed = false
+
+  init(path: String, format: AVAudioFormat) throws {
+    let settings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+    ]
+    let file = try AVAudioFile(forWriting: URL(fileURLWithPath: path), settings: settings)
+    guard chmod(path, 0o600) == 0,
+          let converter = AVAudioConverter(from: format, to: file.processingFormat) else {
+      throw CocoaError(.fileWriteUnknown)
+    }
+    self.converter = converter
+    audioFile = file
+  }
+
+  func append(_ buffer: AVAudioPCMBuffer) {
+    let copy = buffer.copy() as! AVAudioPCMBuffer
+    queue.async { self.convert(copy) }
+  }
+
+  // 每个输入只供应一次。停止时用 endOfStream 冲刷重采样器中剩余的尾帧。
+  private func convert(_ input: AVAudioPCMBuffer?) {
+    guard let audioFile, !failed else { return }
+    var supplied = false
+    do {
+      guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4096) else {
+        throw CocoaError(.fileWriteUnknown)
+      }
+      while true {
+        let status = converter.convert(to: out, error: nil) { _, state in
+          guard let input else { state.pointee = .endOfStream; return nil }
+          if supplied { state.pointee = .noDataNow; return nil }
+          supplied = true
+          state.pointee = .haveData
+          return input
+        }
+        if status == .error { throw CocoaError(.fileWriteUnknown) }
+        if out.frameLength > 0 {
+          try audioFile.write(from: out)
+          writtenFrames += Int64(out.frameLength)
+          peakRms = max(peakRms, rms(out))
+        }
+        if status != .haveData || out.frameLength == 0 { return }
+      }
+    } catch {
+      failed = true
+      DispatchQueue.main.async { finish("error") }
+    }
+  }
+
+  func close(flush: Bool) {
+    queue.sync {
+      if flush { convert(nil) }
+      audioFile = nil
+    }
+  }
+}
+
+func rms(_ buffer: AVAudioPCMBuffer) -> Float {
+  guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+  var sum: Float = 0
+  for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+  return sqrt(sum / Float(buffer.frameLength))
+}
+
+let recognizer = recordPath == nil ? authorizedRecognizer() : nil
+if recordPath != nil { authorizeMicrophone() }
+
 let engine = AVAudioEngine()
 let input = engine.inputNode
 let format = input.inputFormat(forBus: 0)
-guard format.sampleRate > 0 else { fail("no-input-device") }
+guard format.sampleRate > 0, format.channelCount > 0 else { fail("no-input-device") }
 
-let request = SFSpeechAudioBufferRecognitionRequest()
-request.requiresOnDeviceRecognition = true
-request.shouldReportPartialResults = true
-// 让识别器自己断句加标点（macOS 13+）——不加的话拿回来的是一串没有停顿的长句。
-request.addsPunctuation = true
-
-let startedAt = Date()
-var lastVoiceAt = Date()
-var spoken = false
-var finished = false
-var finalSettled = false
-var lastText = ""
+var request: SFSpeechAudioBufferRecognitionRequest?
 var task: SFSpeechRecognitionTask?
+var writer: WaveWriter?
+var lastVoiceAt: Date?
+var finished = false
+var lastText = ""
 
-func finish() {
-  guard !finished else { return }
+@Sendable func stopCapture() {
   finished = true
   input.removeTap(onBus: 0)
   engine.stop()
+}
+
+@Sendable func discardRecording() {
+  writer?.close(flush: false)
+  if let path = recordPath { try? FileManager.default.removeItem(atPath: path) }
+}
+
+func cancelAndExit() {
+  if !finished { stopCapture() }
+  discardRecording()
+  exit(0)
+}
+
+func finish(_ reason: String) {
+  guard !finished else { return }
+  stopCapture()
   emit(["type": "silence"])
-  request.endAudio()
-  // 收尾：等最终结果；等不到就用最后一次部分结果。**不阻塞主线程**
-  // （识别回调要靠主队列派发，阻塞它就会一直等下去）。
+  if let writer, let path = recordPath {
+    writer.close(flush: true)
+    if writer.failed { discardRecording(); fail("record") }
+    emit(["type": "recorded", "path": path, "durationMs": writer.writtenFrames / 16,
+          "writtenFrames": writer.writtenFrames, "peakRms": writer.peakRms, "stopReason": reason])
+    exit(0)
+  }
+  request?.endAudio()
+  // 等不到最终识别结果时沿用最后一条部分结果。
   DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-    if !finalSettled { emit(["type": "final", "text": lastText]) }
+    emit(["type": "final", "text": lastText])
     exit(0)
   }
 }
 
-task = recognizer.recognitionTask(with: request) { result, error in
-  if let result {
-    lastText = result.bestTranscription.formattedString
-    if result.isFinal {
-      finalSettled = true
-      emit(["type": "final", "text": lastText])
-      exit(0)
+// 从建文件前开始接管信号。信号处理本身不调用 Swift 或音频 API。
+let signals = [SIGTERM, SIGINT].map { number -> DispatchSourceSignal in
+  signal(number, SIG_IGN)
+  let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+  source.setEventHandler { cancelAndExit() }
+  source.resume()
+  return source
+}
+
+if let path = recordPath {
+  umask(0o077)
+  let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+  guard descriptor >= 0 else { fail("record") }
+  close(descriptor)
+  do { writer = try WaveWriter(path: path, format: format) }
+  catch { discardRecording(); fail("record") }
+} else if let recognizer {
+  let speech = SFSpeechAudioBufferRecognitionRequest()
+  speech.requiresOnDeviceRecognition = true
+  speech.shouldReportPartialResults = true
+  speech.addsPunctuation = true
+  request = speech
+  task = recognizer.recognitionTask(with: speech) { result, error in
+    if let result {
+      lastText = result.bestTranscription.formattedString
+      if result.isFinal {
+        emit(["type": "final", "text": lastText])
+        exit(0)
+      }
     }
-  }
-  if let error, !finished {
-    finished = true
-    emit(["type": "error", "code": "recognize", "message": String(describing: error)])
-    exit(1)
+    if let error, !finished { fail("recognize", String(describing: error)) }
   }
 }
 
 input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-  request.append(buffer)
-  guard let channel = buffer.floatChannelData?[0] else { return }
-  let count = Int(buffer.frameLength)
-  guard count > 0 else { return }
-  var sum: Float = 0
-  for frame in 0..<count { sum += channel[frame] * channel[frame] }
-  let rms = sqrt(sum / Float(count))
+  writer?.append(buffer)
+  request?.append(buffer)
   let now = Date()
-  if rms > 0.01 {
-    spoken = true
+  if rms(buffer) > 0.01 {
     lastVoiceAt = now
-  } else if spoken, now.timeIntervalSince(lastVoiceAt) * 1000 >= Double(silenceMs) {
-    DispatchQueue.main.async { finish() }
-  }
-  if now.timeIntervalSince(startedAt) > maxSeconds {
-    DispatchQueue.main.async { finish() }
+  } else if let lastVoiceAt, now.timeIntervalSince(lastVoiceAt) * 1000 >= Double(silenceMs) {
+    DispatchQueue.main.async { finish("silence") }
   }
 }
 
@@ -217,26 +331,21 @@ do {
   engine.prepare()
   try engine.start()
 } catch {
+  stopCapture()
+  discardRecording()
   fail("audio-start", String(describing: error))
 }
 emit(["type": "started"])
+DispatchQueue.main.asyncAfter(deadline: .now() + maxSeconds) { finish("max") }
 
-// 取消那两条：外壳发 SIGTERM（或 stdin 是管道并关掉）时直接退，不吐文字。
-// ⚠️ 只在 stdin 真是管道时才盯 EOF——后台/重定向跑时 stdin 一开就是 EOF，
-//    盯它会在第一刻把自己退掉（本条由实测撞出来）。
-signal(SIGTERM) { _ in exit(0) }
-signal(SIGINT) { _ in exit(0) }
 if isatty(STDIN_FILENO) == 0 {
   DispatchQueue.global().async {
-    while true {
-      guard let line = readLine(strippingNewline: false) else { exit(0) }
+    while let line = readLine() {
       if line.trimmingCharacters(in: .whitespacesAndNewlines) == "stop" {
-        DispatchQueue.main.async { finish() }
+        DispatchQueue.main.async { finish("manual") }
       }
     }
+    DispatchQueue.main.async { cancelAndExit() }
   }
 }
-
-// 主队列一直转着：识别回调、收尾计时器都靠它。
-_ = task
 dispatchMain()

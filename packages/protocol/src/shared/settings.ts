@@ -1,5 +1,6 @@
 import type { DiagnosticsChange } from './diagnostics.ts'
-import type { AgentRoleConfig, StatusLineConfig, ThemeConfig, SpinnerStyle } from './config.ts'
+import type { AgentRoleConfig } from './config.ts'
+import type { PreferencesPatch } from './preferences.ts'
 import type { ProviderSaveRequest, ModelConfigureRequest } from '../conversation/control.ts'
 import type { McpServerConfig } from './mcp.ts'
 import type { ProviderModelOverride } from './model.ts'
@@ -16,16 +17,7 @@ export type SettingsAction =
   | { readonly type: 'model.clear'; readonly choice: string }
   | { readonly type: 'model.override'; readonly provider: string; readonly model: string; readonly override: ProviderModelOverride | null }
   | { readonly type: 'model.refresh'; readonly provider: string }
-  | {
-      readonly type: 'prefs.set'
-      readonly statusLine?: StatusLineConfig
-      readonly theme?: ThemeConfig
-      /** 动效图标风格——`off` ＝ 无图标。 */
-      readonly motionStyle?: SpinnerStyle
-      readonly voice?: boolean
-      readonly turnDuration?: import('./config.ts').TurnDurationMode
-      readonly inputMode?: import('./config.ts').InputMode
-    }
+  | ({ readonly type: 'prefs.set' } & PreferencesPatch)
   | { readonly type: 'mcp.save'; readonly name: string; readonly server: McpServerConfig; readonly secrets: Readonly<Record<string, string | null>> }
   | { readonly type: 'mcp.remove'; readonly name: string }
   | { readonly type: 'sources.set'; readonly source: 'rules.sources' | 'rules.linkSources' | 'skills.sources'; readonly paths: readonly string[] }
@@ -35,17 +27,11 @@ export type SettingsAction =
 
 /** configuration 仅包含已知可编辑字段，凭据值绝不返回。 */
 export type SettingsSnapshot = {
-  readonly preview: Readonly<Record<string, unknown>>
   readonly configPath: string
-  readonly preferencesPath?: string
   readonly base: string
   readonly stamp: string | null
-  readonly preferencesStamp?: string | null
   readonly configuration: Readonly<Record<string, unknown>>
   readonly catalog: readonly unknown[]
   readonly vendors: readonly unknown[]
   readonly sources: readonly { readonly source: string; readonly path: string; readonly resolved: string; readonly problem?: string }[]
-
 }
-
-export type SettingsPreview = { readonly statusLine: StatusLineConfig; readonly columns: number; readonly reducedMotion: boolean }

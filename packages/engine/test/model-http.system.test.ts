@@ -385,7 +385,9 @@ describe('思考载荷回传、分离提炼与网页提炼路由', () => {
         const assistant = db.entries.filter((e) => e.kind === 'assistant').map((e) => JSON.parse(e.payload ?? 'null'))
         db.close()
         if (withReasoning) {
-          expect(assistant[0]).toEqual({
+          const { reasoningMs, ...payload } = assistant[0]
+          if (reasoningMs !== undefined) expect(reasoningMs).toBeGreaterThan(0)
+          expect(payload).toEqual({
             reasoning: REASONING,
             reasoningState: { provider: 'local', model, protocol: 'chat-completions', endpoint: llm.baseURL },
           })

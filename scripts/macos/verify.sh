@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 OUTPUT="$ROOT/.artifacts/macos"
-APP="${1:-$OUTPUT/Magic Code.app}"
+APP="${1:?请指定待验证的 App 路径，完整检查使用 bun run check:macos}"
 LEAK_SNAP="$(mktemp "${TMPDIR:-/tmp}/magic-verify-leaks.XXXXXX")"
 python3 -B scripts/macos/verify.py --snapshot "$LEAK_SNAP" --scope "$ROOT"
 LEAK_CHECKED=false

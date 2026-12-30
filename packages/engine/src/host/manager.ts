@@ -1,9 +1,10 @@
+import { createMobilePush } from './mobile-push.ts'
+import { companion, scheduleSummary } from './manager/companion.ts'
 import {
   CONFIG_FILE_NAME,
   NATIVE_PROTOCOL,
   NETWORK_FILE_NAME,
   PENDING_INPUT_LIMIT,
-  PREFERENCES_FILE_NAME,
   SOFTWARE_FULL_VERSION,
   diagnosticsOf,
   type ClusterNodeId,
@@ -16,9 +17,9 @@ import {
   type StopPhase,
   type WorkOrigin,
 } from '@magic/protocol'
-import { configStamp, loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '../state/index.ts'
+import { configStamp, loadConfig, loadNetworkFile, watchConfig, watchNetwork } from '../state/index.ts'
 import { query as observe } from '../state/observation.ts'
-import { createRecordsStore, prepareRecordsDir } from '../data/index.ts'
+import { canAutoConsume, createRecordsStore, prepareRecordsDir } from '../data/index.ts'
 import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
 import { resolveManagedModel } from '../state/agent-models.ts'
 import { ARCHIVED_NOTE, createSessionManagement } from './session-management.ts'
@@ -36,22 +37,21 @@ import { createBtwController } from './btw.ts'
 import { createCompactController } from './compact.ts'
 import { createManagedCollaboration } from './work-coordination.ts'
 import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
-import { enrichNativeWork } from './native-projection.ts'
 import { createNativeServer, type NativeRemoteRouter } from './native-server.ts'
 import { createClusterService } from './cluster.ts'
 import { createClusterRouter } from './cluster-router.ts'
 import { createRemoteWorksAggregator } from './remote-works.ts'
 import { installClusterBridge } from './cluster-bridge.ts'
 import { createClusterGateway } from './cluster-gateway.ts'
-import { localWorkOriginOf } from './work-context.ts'
 import { socketHandlers } from './wire.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { RECORD_VERSION, clearStale, readRecord, readRuns, writeRecord, type ManagerRecord } from './run-store.ts'
 import type { Manager, ManagerContext, ManagerOptions, StartResult } from './manager/context.ts'
 import { installNotices } from './manager/notices.ts'
-import { installProjection } from './manager/projection.ts'
+import { installProjection, nativeSessionPage } from './manager/projection.ts'
 import { installPlacement } from './manager/placement.ts'
 import { installCommands } from './manager/commands.ts'
+import { broadcastGoal } from './manager/commands-input.ts'
 import { installLifecycle } from './manager/lifecycle.ts'
 import { installKeepAlive } from './manager/keep-alive.ts'
 import { installScheduler } from './manager/scheduler.ts'
@@ -112,7 +112,6 @@ type ManagerState = {
     pushTimer: ReturnType<typeof setTimeout> | undefined
     saveTimer: ReturnType<typeof setTimeout> | undefined
     closeConfigWatch: () => Promise<void>
-    closePreferencesWatch: () => Promise<void>
     closeNetworkWatch: () => Promise<void>
     reconcileTimer: ReturnType<typeof setInterval> | undefined
   }
@@ -141,7 +140,6 @@ type ManagerLateHooks = {
   currentRevision: ManagerContext['currentRevision']
   pushRuns: ManagerContext['pushRuns']
   saveRuns: ManagerContext['saveRuns']
-  publishPreferences: ManagerContext['publishPreferences']
   terminalClients: ManagerContext['terminalClients']
   localNativeWorks: ManagerContext['localNativeWorks']
   nativeWorks: ManagerContext['nativeWorks']
@@ -257,7 +255,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       reconnect: () => uninitialized('runtime.reconnect'),
     },
     native: {
+      hasDesktopObserver: false,
       changed: () => {},
+      pushToPeers: () => {},
+      acceptCompanion: () => uninitialized('native.acceptCompanion'),
       acceptClusterObserver: () => uninitialized('native.acceptClusterObserver'),
       close: () => {},
       receive: () => false,
@@ -286,7 +287,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     currentRevision: () => 0,
     pushRuns: () => {},
     saveRuns: () => {},
-    publishPreferences: () => {},
     terminalClients: () => [],
     localNativeWorks: () => uninitialized('localNativeWorks'),
     nativeWorks: () => uninitialized('nativeWorks'),
@@ -486,13 +486,12 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       storeClosed: false,
       admissionClosed: false,
       shutdownInFlight: undefined,
-      configuration: { stamp: null, preferencesStamp: null },
+      configuration: { stamp: null },
       mcpCatalog: initialMcpCatalog,
       probed: initialProbed,
       pushTimer: undefined,
       saveTimer: undefined,
       closeConfigWatch: async () => {},
-      closePreferencesWatch: async () => {},
       closeNetworkWatch: async () => {},
       reconcileTimer: undefined,
     },
@@ -550,6 +549,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     store,
     now,
     publish: event => {
+      lateHooks.native.changed()
       for (const conn of clients.values()) {
         if (conn.selectedSession === event.session) conn.link.send({ t: 'ev', gen: null, event })
       }
@@ -683,6 +683,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const durable = { ...input, ref: input.ref ?? crypto.randomUUID() }
       const rejectWith = (reason: string, kind: 'capacity' | 'closing' | 'archived'): never => {
         records.inputs.reject(durable, reason, now(), kind)
+        lateHooks.pushRuns()
         const error = new Error(reason) as Error & { rejectedKind?: 'capacity' | 'closing' | 'archived' }
         error.rejectedKind = kind
         throw error
@@ -718,8 +719,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         }
       }
       const live = lateHooks.liveOf(session)
-      if (live === undefined) return undefined
-      await control.configure(live, model)
+      if (live === undefined) store.setSessionModel(session, model.model, model.provider, model.choice)
+      else await control.configure(live, model)
       return model
     },
     stopExecutor: async (session) => {
@@ -736,7 +737,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       for (const executor of executors) {
         if (executor.readonlyWake) continue
         const session = executor.run.session
-        if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => one.state === 'pending' && one.purpose === 'next')) {
+        if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => canAutoConsume(one) && one.purpose === 'next')) {
           send(executor, { t: 'collaboration.wake' })
         }
       }
@@ -746,6 +747,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const cluster = createClusterService({
     magic: options.magic,
+    acceptCompanion: link => lateHooks.native.acceptCompanion(link),
     name: nodeName,
     softwareVersion: SOFTWARE_FULL_VERSION,
     dataLocation: normalizeDataDir(options.magic.base),
@@ -770,7 +772,11 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
+  const mobilePush = createMobilePush(options.magic, channel => {
+    diagnosticLog.write('warn', 'mobile.push.failed', { ...identity, reason: channel })
+  })
   const remoteWorks = createRemoteWorksAggregator({
+    mobilePush,
     cluster,
     router,
     onChanged: () => lateHooks.native.changed('local-only'),
@@ -779,7 +785,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const probe = setInterval(() => {
     lateHooks.keepAliveSweep()
     lateHooks.releaseEnvironments()
-    lateHooks.pushRuns()
+    // 终端定时刷新运行时长，原生客户端仅在内容变化时重读会话。
+    if (ctx.pushTimer === undefined) publishTerminalRuns()
   }, probeIntervalMs)
   probe.unref?.()
 
@@ -866,10 +873,12 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set stopWorkForNative(value) { lateHooks.stopWorkForNative = value },
     get closeConfigWatch() { return state.flags.closeConfigWatch },
     set closeConfigWatch(value) { state.flags.closeConfigWatch = value },
-    get closePreferencesWatch() { return state.flags.closePreferencesWatch },
-    set closePreferencesWatch(value) { state.flags.closePreferencesWatch = value },
     cluster,
     router,
+    mobilePush(kind, id, nodeId) {
+      mobilePush?.(kind, id, nodeId)
+      lateHooks.native.pushToPeers({ t: 'cluster.push', kind, id })
+    },
     remoteWorks,
     get gateway() { return lateHooks.gateway },
     set gateway(value) { lateHooks.gateway = value },
@@ -909,8 +918,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set pushRuns(value) { lateHooks.pushRuns = value },
     get saveRuns() { return lateHooks.saveRuns },
     set saveRuns(value) { lateHooks.saveRuns = value },
-    get publishPreferences() { return lateHooks.publishPreferences },
-    set publishPreferences(value) { lateHooks.publishPreferences = value },
     get terminalClients() { return lateHooks.terminalClients },
     set terminalClients(value) { lateHooks.terminalClients = value },
     get localNativeWorks() { return lateHooks.localNativeWorks },
@@ -1178,7 +1185,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
-  installProjection(ctx)
+  const publishTerminalRuns = installProjection(ctx)
   installPlacement(ctx)
   installKeepAlive(ctx)
   installNotices(ctx)
@@ -1244,50 +1251,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }
   }
 
-  ctx.inspectWork = async (session) => {
-    if (!store.hasSession(session)) return undefined
-    const root = sessions.workRoot(session)
-    const summary = (await ctx.nativeSessions({ ids: [root], archived: sessions.isArchived(root) }))[0]
-    if (summary === undefined) return undefined
-    const notice = ctx.reconcileNotice(root)
-    const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
-    const pendingQ = [...state.questionRequests.values()].find(q => {
-      const s = q.executor.run.session
-      return s != null && sessions.workRoot(s) === root
-    })
-    const action = pendingQ === undefined
-      ? undefined
-      : pendingQ.kind === 'secret-auth'
-        ? '等待 sudo 认证'
-        : pendingQ.question.title.startsWith('确认定时任务：')
-          ? '等待确认定时任务'
-          : '等待确认开工'
-    const baseWork = {
-      session: root,
-      title: summary.title ?? '未命名工作',
-      workspace: summary.workspace ?? [],
-      archived: summary.archived,
-      canArchive: pendingQ === undefined ? summary.canArchive : false,
-      terminalOpen: summary.terminalOpen,
-      state: pendingQ === undefined ? summary.state : 'waiting' as const,
-      since: run?.since ?? summary.at,
-      gen: ctx.workStopGeneration(root),
-      affected: pendingQ !== undefined || (!summary.archived && !summary.canArchive),
-      origin: localWorkOriginOf({
-        identity: { ...identity, nodeId: identity.nodeId ?? cluster.getSelfNodeId() },
-        nodeName,
-        base: options.magic.base,
-        isRemote: false,
-      }),
-      ...(action === undefined ? {} : { action }),
-      ...(summary.reason === undefined ? {} : { reason: summary.reason }),
-      ...(notice === undefined ? {} : { currentNotice: notice }),
-    }
-    return enrichNativeWork(store, baseWork, {
-      ...(pendingQ === undefined ? {} : { pendingQuestion: pendingQ.question }),
-    })
-  }
-
   ctx.answerNativeQuestion = async (answer) => {
     const pending = state.questionRequests.get(answer.requestId)
     if (pending === undefined) return { ok: false, error: '该请求已结束或不存在' }
@@ -1350,12 +1313,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       kickoff = { text: trimmed }
       note = '已设定 /goal'
     }
-    const goal = store.goal.getGoal(root)
-    for (const conn of connections.clients.values()) {
-      if (!conn.link.closed && conn.selectedSession === root) {
-        conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: ts, session: root, kind: 'goal.changed', data: { goal } } })
-      }
-    }
+    broadcastGoal(ctx, root, ts)
     if (kickoff !== undefined) {
       const live = ctx.liveOf(root)
       const isRunning = live !== undefined && (live.run.busy || live.run.turnActive || (live.run.ended === undefined && !live.run.ready))
@@ -1441,28 +1399,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
           ? {}
           : { sessions: res.result.sessions.map((session) => stampPeerOrigin(session, peerNodeId)) }),
       }
-    },
-    async sessionsAll(query) {
-      const online = cluster.getProjection().peers.filter((peer) => peer.state === 'online')
-      if (online.length === 0) return []
-      const results = await Promise.allSettled(
-        online.map(async (peer) => ({
-          nodeId: peer.nodeId,
-          res: await router.callRpc<{ readonly sessions?: readonly NativeSession[] }>(
-            peer.nodeId,
-            'native.sessions',
-            query as Record<string, unknown>,
-          ),
-        })),
-      )
-      const combined: NativeSession[] = []
-      for (const entry of results) {
-        if (entry.status !== 'fulfilled' || !entry.value.res.ok) continue
-        for (const session of entry.value.res.result.sessions ?? []) {
-          combined.push(stampPeerOrigin(session, entry.value.nodeId))
-        }
-      }
-      return combined
     },
     async history(peerNodeId, msg) {
       const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['history']>>>(
@@ -1560,6 +1496,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   }
 
   ctx.native = createNativeServer({
+    companion: message => companion(ctx, message),
+    scheduleSummary: scope => scheduleSummary(ctx, scope),
     configuration: () => ctx.configuration,
     evidencePaths: state.evidencePaths,
     cluster: () => cluster.getProjection(),
@@ -1593,7 +1531,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     record: (level, event, request) => diagnosticLog.write(level, event, { ...identity, request }),
     works: () => ctx.nativeWorks(),
     localWorks: () => ctx.localNativeWorks(),
-    sessions: query => ctx.nativeSessions(query),
+    sessions: query => {
+      const peers = query.nodeId ? [] : cluster.getProjection().peers.filter(peer => peer.state === 'online')
+      return nativeSessionPage(ctx, query, peers.map(peer => nativeRemote.sessions(peer.nodeId, query)))
+    },
     manage: sessions.manageSession,
     remote: nativeRemote,
     inspect: ctx.inspectWork,
@@ -1624,18 +1565,12 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     // stamp 变更调用 native.runtime.read 时直接读到同步完成后的最新 MCP 运行态。
     const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined)
     if (current.length === 0) {
-      ctx.configuration = {
-        stamp: loaded.stamp ?? null,
-        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-      }
+      ctx.configuration = { stamp: loaded.stamp ?? null }
       ctx.native.changed()
       return
     }
     if (ctx.configuration.error !== undefined) {
-      ctx.configuration = {
-        stamp: ctx.configuration.stamp,
-        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-      }
+      ctx.configuration = { stamp: ctx.configuration.stamp }
       ctx.native.changed()
     }
     const syncTasks: Promise<unknown>[] = []
@@ -1663,10 +1598,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }
     void Promise.allSettled(syncTasks).then(() => {
       if (ctx.stopped || applySeq !== configApplySeq) return
-      ctx.configuration = {
-        stamp: loaded.stamp ?? null,
-        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-      }
+      ctx.configuration = { stamp: loaded.stamp ?? null }
       ctx.native.changed()
     })
   }, error => {
@@ -1675,15 +1607,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     ctx.native.changed()
     diagnosticLog.write('error', 'configuration.apply.failed', identity)
     options.log?.(`配置采用失败：${String(error)}`)
-  })
-
-  ctx.closePreferencesWatch = watchPreferences(`${options.magic.base}/${PREFERENCES_FILE_NAME}`, () => loadPreferences({ magic: options.magic }), async loaded => {
-    ctx.publishPreferences()
-    ctx.configuration = { ...ctx.configuration, preferencesStamp: loaded.stamp ?? null }
-    ctx.native.changed()
-  }, error => {
-    diagnosticLog.write('error', 'preferences.apply.failed', identity)
-    options.log?.(`偏好配置采用失败：${String(error)}`)
   })
 
   ctx.manager = {
@@ -1709,7 +1632,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const session = executor.run.session
       if (session === null || sessions.isArchived(session)) continue
       const records = store.serviceFor(session)
-      const hasPending = records.inputs.list().some(one => one.state === 'pending')
+      const hasPending = records.inputs.list().some(canAutoConsume)
       const lastWake = executor.lastWakeAt
       if (hasPending && !executor.run.busy && (lastWake === undefined || now() - lastWake >= WAKE_COOLDOWN_MS)) {
         executor.lastWakeAt = now()

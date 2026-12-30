@@ -1,3 +1,4 @@
+import { localCompanion, scheduleSummary } from '../../src/host/manager/companion.ts'
 import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +7,7 @@ import type { KernelEvent, QuestionAnswer, QuestionRequest, ScheduleTrigger } fr
 import { MAX_TIMER_CHUNK_MS } from '../../src/data/index.ts'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { createEngineHooks } from '../../src/host/manager/hooks.ts'
-import { installProjection } from '../../src/host/manager/projection.ts'
+import { installProjection, nativeSessionPage } from '../../src/host/manager/projection.ts'
 import { installKeepAlive } from '../../src/host/manager/keep-alive.ts'
 import { installLifecycle } from '../../src/host/manager/lifecycle.ts'
 import { installCommands } from '../../src/host/manager/commands.ts'
@@ -161,6 +162,7 @@ function makeHarness(
     connections: {
       clients,
       watching: (executor: Executor) => [...clients.values()].filter(c => c.target === executor),
+      bind: () => {},
       syncTarget: () => {},
       retrySnapshot: () => {},
       publish: () => {},
@@ -202,14 +204,11 @@ function makeHarness(
     native: { changed: () => {}, close: () => {} },
     unsubscribeCluster: () => {},
     closeConfigWatch: async () => {},
-    closePreferencesWatch: async () => {},
     closeNetworkWatch: async () => {},
     settle: () => {},
     liveOf: (session: string) => [...executors].find(e => e.run.ended === undefined && e.run.session === session),
     bindEnvironment: () => {},
     deliver: () => {},
-    saveRuns: () => {},
-    pushRuns: () => {},
     publishBackground: () => {},
     reconcileNotice: () => undefined,
     clearTurnNotice: () => {},
@@ -254,6 +253,9 @@ function makeHarness(
   ctx.sessions = sessions
 
   installProjection(ctx)
+  // 调度夹具直接读投影，不启动终端推送和落盘定时器。
+  ctx.pushRuns = () => {}
+  ctx.saveRuns = () => {}
   installKeepAlive(ctx)
   installLifecycle(ctx)
 
@@ -298,6 +300,87 @@ function makeHarness(
 }
 
 describe('Manager scheduler (Layer 1)', () => {
+  test('普通未读目录已满时，仍投影较早的定时运行及停机影响', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
+    h.scheduler.runNow(plan.id)
+    for (let i = 1; i <= 200; i++) {
+      const session = 'recent-' + i
+      const at = h.now() + i
+      store.createSession(session, at)
+      store.attention.put({ session, at, id: session, kind: 'failed', fact: session, unread: true, deliveredTo: [] })
+    }
+    expect((await h.ctx.localNativeWorks()).filter(w => w.affected).map(w => w.session)).toEqual([h.launched[0]!.run.sessionId])
+  }))
+
+  test('终端目录不探测历史工作区 Git，原生目录才显示分支', () => withTempDir(async ({ dir, ws, store }) => {
+    const { ctx } = makeHarness(dir, ws, store)
+    store.createSession('recent', 1)
+    store.anchorSessionWorkspace('recent', [ws])
+    Object.assign(ctx.options, { coding: { gitObserver: { readContext: () => ({ branch: 'main', repoName: 'work', isWorktree: false }) } } })
+    const [row] = await ctx.nativeSessions({})
+    expect(row?.git).toBeUndefined()
+    expect((await nativeSessionPage(ctx, {})).sessions[0]?.git?.branch).toBe('main')
+  }))
+
+  test('跨节点搜索保留可用结果，部分节点失败不能误报无匹配', () => withTempDir(async ({ dir, ws, store }) => {
+    const { ctx } = makeHarness(dir, ws, store)
+    store.createSession('recent', 1)
+    store.setSessionTitle('recent', 'project', 2)
+    const failed = Promise.resolve({ error: 'timeout' })
+    const page = await nativeSessionPage(ctx, { search: 'project' }, [failed])
+    expect(page.sessions.map(row => row.id)).toEqual(['recent'])
+    expect(page.error).toBe('部分节点未能完成搜索')
+    const peer = Promise.resolve({ sessions: page.sessions, total: 255, truncated: true as const })
+    expect(await nativeSessionPage(ctx, { search: 'remote' }, [peer])).toMatchObject({ total: 255, truncated: true })
+    const missing = await nativeSessionPage(ctx, { search: 'remote' }, [Promise.reject(new Error('offline'))])
+    expect(missing.sessions).toEqual([])
+    expect(missing.error).toBe('部分节点未能完成搜索')
+    expect((await nativeSessionPage(ctx, { search: 'remote' })).error).toBeUndefined()
+  }))
+
+  test('浏览工作区技能不依赖登录环境', () => withTempDir(async ({ dir, ws, store }) => {
+    const { ctx } = makeHarness(dir, ws, store)
+    ctx.workerEnvironment = () => { throw new Error('不应加载登录环境') }
+    const result = await localCompanion(ctx, { t: 'companion.skills.list', request: 'skills', workspace: ws })
+    expect(result.skills).toBeDefined()
+  }))
+
+  test('目标等待输入保留提醒，只有待答问题触发审批推送', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    installNotices(h.ctx)
+    await h.ready()
+    const pushes: string[] = []
+    h.ctx.mobilePush = (_, id) => pushes.push(id)
+    store.createSession('goal', h.now())
+    h.ctx.notify('goal', 'needs-you', 'goal:needs-you:1')
+    expect(store.attention.list()[0]?.kind).toBe('needs-you')
+    expect(pushes).toEqual([])
+    h.advance(1)
+    h.ctx.notify('goal', 'needs-you', 'question:approval')
+    expect(pushes).toEqual(['goal'])
+  }))
+
+  test('跨端暂停空闲计划也改变伴侣摘要', () => withTempDir(({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
+    const before = scheduleSummary(h.ctx, 'local')
+    h.scheduler.pause(plan.id)
+    expect(scheduleSummary(h.ctx, 'local')).not.toEqual(before)
+  }))
+
+  test('计划换工程后，战报仍指向该次执行的工程', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
+    h.scheduler.runNow(plan.id)
+    const run = h.launched[0]!.run
+    h.scheduler.update({ id: plan.id, workspace: dir })
+    const result = await localCompanion(h.ctx, { t: 'companion.report', request: 'report', runId: run.id })
+    expect(result.report?.workspace).toBe(ws)
+  }))
+
   test('单定时器按 24h 分片防 32 位溢出并逐跳收敛到目标时刻', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     await h.ready()
@@ -470,8 +553,26 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(h.sessions.canArchive(h.launched[0]!.run.sessionId)).toBe(true)
   }))
 
+  test('单次任务失败后计划完成，紧急提醒直达该次战报', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const pushes: string[][] = []
+    h.ctx.mobilePush = (kind, id, nodeId) => pushes.push([kind, id, nodeId!])
+    await h.ready()
+    const plan = h.scheduler.create({ title: '单次', workspace: ws, prompt: '检查构建', trigger: { kind: 'once', runAt: h.now() + 1_000 } })
+    h.advance(1_000)
+    h.timers.fireNext()
+    const run = h.launched[0]!.run
+    const executor = [...h.executors].find(e => e.run.session === run.sessionId)!
+    h.ctx.onEvent(executor, { id: 1, at: h.now(), turn: 1, session: run.sessionId, kind: 'turn.end', data: { reason: 'error' } })
+    await h.scheduler.flush()
+    expect(store.schedules.get(plan.id)?.status).toBe('completed')
+    expect(pushes).toEqual([['failed', run.id, 'node-1']])
+  }))
+
   test('连续失败 3 次自动熔断 faulted，成功清零，且下次触发注入 4 行上次运行摘要', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
+    const pushes: string[][] = []
+    h.ctx.mobilePush = (kind, id, nodeId) => pushes.push([kind, id, nodeId!])
     const { conn, sent } = makeClient(1)
     h.clients.set(1, conn)
     await h.ready()
@@ -515,12 +616,28 @@ describe('Manager scheduler (Layer 1)', () => {
 
     const faulted = store.schedules.get(s.id)!
     expect(faulted.status).toBe('faulted')
+    expect(pushes).toEqual([
+      ['report', h.launched[0]!.run.id, 'node-1'],
+      ['failed', h.launched[1]!.run.id, 'node-1'],
+      ['failed', h.launched[2]!.run.id, 'node-1'],
+      ['faulted', h.launched[3]!.run.id, 'node-1'],
+    ])
+    expect(scheduleSummary(h.ctx, 'local').faultedCount).toBe(1)
     expect(faulted.consecutiveFailures).toBe(3)
     expect(faulted.nextRunAt).toBeNull()
     expect(sent.some(m => {
       const ev = m.event as { kind?: string; data?: { action?: string } } | undefined
       return ev?.kind === 'schedule.changed' && ev.data?.action === 'faulted'
     })).toBe(true)
+
+    // 熔断期间允许手动试跑，成功只推送战报。
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    const retry = h.launched.at(-1)!.run
+    const executor = [...h.executors].find(e => e.run.session === retry.sessionId)!
+    h.ctx.onEvent(executor, { id: 1, at: h.now(), turn: 1, session: retry.sessionId, kind: 'turn.end', data: { reason: 'settled' } })
+    await h.scheduler.flush()
+    expect(pushes.slice(4)).toEqual([['report', retry.id, 'node-1']])
+    expect(store.schedules.get(s.id)?.status).toBe('faulted')
 
     // 显式恢复清零计数并重新挂表
     const resumed = h.scheduler.resume(s.id)!
@@ -632,6 +749,51 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(afterPromote.map(x => x.id)).toContain(run.sessionId)
   }))
 
+  test('伴侣接续协作复用成员启动流程，旧代仍在回收时不受理新输入', () => withTempDir(async ({ dir, ws, store }) => {
+    const { ctx } = makeHarness(dir, ws, store)
+    const session = 'main-sess'
+    store.createSession(session, 1_000)
+    store.collaboration.ensureCoordinator({
+      collabId: session, sessionId: session, at: 1_000,
+      model: { protocol: 'chat-completions', endpoint: 'https://x', choice: 'cantrip', provider: 'p', model: 'm' },
+    })
+    ctx.workerEnvironment = () => ({})
+    ctx.lastRuns.set(session, makeExecutor(1, session, { ended: { at: 2_000, why: '异常退出', kind: 'crashed' }, reclaimPending: true }).executor.run)
+    await expect(localCompanion(ctx, { t: 'companion.session.submit', session, request: 'resume', input: { text: '继续' } }))
+      .rejects.toThrow('该成员上一次执行的资源尚未确认释放')
+    expect(store.serviceFor(session).inputs.list()).toBeEmpty()
+  }))
+
+  test('伴侣排队接管定时会话后，编辑待办仍保留执行者并以新正文晋升', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    const schedule = h.scheduler.create({ title: '日报', workspace: ws, prompt: '日报', trigger: { kind: 'interval', everyMs: 60_000 } })
+    h.scheduler.runNow(schedule.id)
+    const { id, sessionId: session } = h.launched[0]!.run
+    const executor = h.ctx.liveOf(session)!
+    h.ctx.onEvent(executor, { id: 1, at: h.now(), turn: 1, session, kind: 'turn.start', data: {} })
+    const response = await localCompanion(h.ctx, { t: 'companion.session.submit', request: 'queue', session, input: { text: '继续', goal: true } })
+    expect(response.session).toBe(session)
+    const inputs = store.serviceFor(session).inputs
+    const pending = inputs.list().at(-1)!
+    expect(inputs.edit(pending.ref, pending.revision, { text: '继续分析' })).toBe(true)
+    h.ctx.onEvent(executor, { id: 2, at: h.now(), turn: 1, session, kind: 'turn.end', data: { reason: 'settled' } })
+    expect(store.schedules.getRun(id)).toMatchObject({ outcome: 'succeeded', inboxStatus: 'unread' })
+    expect(h.stopReasons).toBeEmpty()
+    const row = inputs.list().at(-1)!
+    inputs.hold(row.ref, '用户中断')
+    h.ctx.onEvent(executor, { id: 3, at: h.now(), turn: null, session, kind: 'input.settled', data: { ref: row.ref, ok: false, reason: '用户中断' } })
+    const { conn } = makeClient(7, session)
+    h.clients.set(conn.id, conn)
+    await h.ctx.onCommand(conn, null, { type: 'input.manage', action: 'consume', ref: row.ref, revision: row.revision })
+    const entry = inputs.consume(row.ref, row.revision, { kind: 'user', at: h.now(), content: { text: row.input.text } })!
+    const revision = h.scheduler.revision
+    h.ctx.onEvent(executor, { id: 4, at: h.now(), turn: null, session, kind: 'message.user', data: { entry, refs: [row.ref] } })
+    expect(store.schedules.getRun(id)?.inboxStatus).toBe('promoted')
+    expect(store.goal.getGoal(session)?.text).toBe('继续分析')
+    expect(h.scheduler.revision).toBeGreaterThan(revision)
+  }))
+
   test('对话委派确认卡：取消零副作用，确认后落库并重挂单定时器', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     await h.ready()
@@ -677,7 +839,13 @@ describe('Manager scheduler (Layer 1)', () => {
       trigger,
     })
     const q2 = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
-    h.ctx.answerQuestion(conn, {
+    h.ctx.dropConnection(conn.id)
+    const next = makeClient(2, 'main-1')
+    const resumed = { ...next.conn, target: executor }
+    h.clients.set(2, resumed)
+    h.ctx.replayQuestions(resumed, 'main-1', executor)
+    expect(next.sent).toContainEqual({ t: 'question.request', question: q2 })
+    h.ctx.answerQuestion(resumed, {
       t: 'question.answer',
       answer: { kind: 'choice-input', requestId: q2.requestId, action: 'approve' } satisfies QuestionAnswer,
     })
@@ -698,10 +866,10 @@ describe('Manager scheduler (Layer 1)', () => {
       inboxStatus: 'unread',
     })
     expect(store.schedules.countUnread()).toBe(1)
-    sent.length = 0
+    next.sent.length = 0
     expect(h.scheduler.remove(createdId, 'del-req')).toBe(true)
     expect(store.schedules.countUnread()).toBe(0)
-    expect(sent.some(m => {
+    expect(next.sent.some(m => {
       const ev = m.event as { kind?: string; data?: { unreadCount?: number; schedules?: unknown[] } } | undefined
       return ev?.kind === 'schedule.catalog' && ev.data?.unreadCount === 0 && ev.data?.schedules?.length === 0
     })).toBe(true)
@@ -937,14 +1105,35 @@ describe('Manager scheduler (Layer 1)', () => {
     await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'reply 1', origin: 'user' })
     expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
 
-    // 2. 待办队列已满（100 条）→ acceptInput 拒绝且不晋升
     h.executors.add(liveExec)
     ;(conn as { target?: Executor }).target = liveExec
+    h.ctx.workerEnvironment = () => ({})
+    const submit = () => localCompanion(h.ctx, { t: 'companion.session.submit', request: 'reply', session: run.sessionId, input: { text: '继续' } })
+    const live = h.ctx.liveOf
+    const retiring = live(run.sessionId)!
+    retiring.run.stopping = true
+    const exit = Promise.withResolvers<string>()
+    Object.assign(retiring, { spawned: { onExit: (listener: (reason: string) => void) => exit.promise.then(listener) } })
+    const reply = submit()
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+    h.ctx.liveOf = () => undefined
+    exit.resolve('done')
+    await expect(reply).rejects.toThrow('无法启动执行进程')
+    retiring.run.stopping = false
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+    h.ctx.liveOf = live
+
+    // 2. 待办队列已满（100 条）→ acceptInput 拒绝且不晋升
     const inputs = store.serviceFor(run.sessionId).inputs
     for (let i = 0; i < 100; i += 1) {
       inputs.accept({ ref: `fill-${i}`, text: `t-${i}`, origin: 'user' }, h.now())
     }
+    let changes = 0
+    h.ctx.pushRuns = () => { changes++ }
     await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'overflow', origin: 'user' })
+    expect(changes).toBe(1)
+    expect((await submit()).error).toBe('待办已满')
+    expect(changes).toBe(2)
     expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
   }))
 
@@ -1011,7 +1200,7 @@ describe('Manager scheduler (Layer 1)', () => {
     await h.ctx.notifyStop(ex1.run, { id: 1, at: h.now(), turn: 1, session: run1.sessionId, kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
     expect(store.attention.list()).toHaveLength(0)
 
-    // 即使库内已有残留 attention 行，localNativeWorks / @session / history.read / welcome 亦过滤未晋升会话
+    // 伴侣计入停机影响，既有残留通知不随运行态一起暴露。
     store.attention.put({
       id: 'attn-stale-1',
       session: run1.sessionId,
@@ -1024,7 +1213,10 @@ describe('Manager scheduler (Layer 1)', () => {
     const refs = await readReferenceSessions(store, { type: 'session.references', requestId: 'ref-1', query: '' })
     expect(refs.rows.map(x => x.id)).toEqual(['normal-ref'])
     const works = await h.ctx.nativeWorks()
-    expect(works.map(w => w.session)).not.toContain(run1.sessionId)
+    const active = works.find(w => w.session === run1.sessionId)
+    expect(active).toMatchObject({ affected: true, state: 'running', since: run1.startedAt, canArchive: false })
+    expect(active?.currentNotice).toBeUndefined()
+    expect(scheduleSummary(h.ctx, 'local')).toMatchObject({ runningCount: 1, unreadCount: 0 })
     ;(conn as { selectedSession: string | null }).selectedSession = run1.sessionId
     sent.length = 0
     await readCmd.readHistory(conn, run1.sessionId)
@@ -1133,6 +1325,8 @@ describe('Manager scheduler (Layer 1)', () => {
   test('不可计算 cron 触发器在 reconcileDue 中转 faulted 而非按 once 过期完成', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     const base = h.now()
+    const pushes: string[][] = []
+    h.ctx.mobilePush = (kind, id, nodeId) => pushes.push([kind, id, nodeId!])
     // 2 月 30 日在任意年份均不存在，computeNextRunAt / evaluateTriggerRecovery 判为 uncomputable
     const s = store.schedules.create({
       id: 'cron-bad',
@@ -1149,6 +1343,7 @@ describe('Manager scheduler (Layer 1)', () => {
 
     const updated = store.schedules.get(s.id)!
     expect(updated.status).toBe('faulted')
+    expect(pushes).toEqual([['schedule', s.id, 'node-1']])
     expect(updated.nextRunAt).toBeNull()
     expect(store.schedules.listRuns({ scheduleId: s.id })).toHaveLength(0)
   }))

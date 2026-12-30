@@ -103,6 +103,8 @@ export type ScheduleListQuery = {
 }
 
 export type ScheduleRunsQuery = {
+  readonly after?: { readonly startedAt: number; readonly id: string; readonly includeId: boolean }
+  readonly finished?: boolean
   readonly scheduleId?: string
   readonly inboxStatus?: ScheduleInboxStatus
   readonly limit?: number
@@ -131,10 +133,12 @@ export type ScheduleStore = {
   finishRun(input: FinishRunInput): {
     readonly run: ScheduleRunRecord
     readonly schedule: ScheduleRecord | undefined
+    readonly becameFaulted: boolean
   } | undefined
   getRun(runId: string): ScheduleRunRecord | undefined
   getRunBySession(sessionId: SessionId): ScheduleRunRecord | undefined
   listRuns(query?: ScheduleRunsQuery): readonly ScheduleRunRecord[]
+  running(): readonly ScheduleRunRecord[]
   countUnread(): number
   setInboxStatus(
     runId: string,
@@ -602,6 +606,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
           return {
             run: runOfRow(existingRun),
             schedule: existingSchedule === null ? undefined : scheduleOfRow(existingSchedule),
+            becameFaulted: false,
           }
         }
 
@@ -629,6 +634,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
         return {
           run: runOfRow(selectRunById.get(input.runId)!),
           schedule: updatedSchedule,
+          becameFaulted: scheduleRow?.status !== 'faulted' && updatedSchedule?.status === 'faulted',
         }
       }).immediate()
     },
@@ -643,9 +649,16 @@ export function createScheduleStore(db: Database): ScheduleStore {
       return row === null ? undefined : runOfRow(row)
     },
 
+    running: () => selectRunningRuns.all().map(runOfRow),
+
     listRuns(query = {}) {
-      const clauses: string[] = []
+      const clauses: string[] = query.finished ? ["outcome != 'running'"] : []
       const params: (string | number)[] = []
+      if (query.after) {
+        const { startedAt, id, includeId } = query.after
+        clauses.push(`(started_at < ? OR (started_at = ? AND id ${includeId ? '>=' : '>'} ?))`)
+        params.push(startedAt, startedAt, id)
+      }
       if (query.scheduleId !== undefined) {
         clauses.push('schedule_id = ?')
         params.push(query.scheduleId)

@@ -33,7 +33,7 @@
  *
  * 两件的名与实一一对应（`createConversationSession` 管单条会话实例，`createConversationService` 管会话主面——端口名跟着端口走）。
  */
-export { createConversationService, PREVIEW_LIMIT, summarize, readSessionCatalog, readSessionDisplayHistory, readSessionImageExport } from './sessions.ts'
+export { createConversationService, PREVIEW_LIMIT, summarize, expandDisplayEntry, readSessionCatalog, readSessionDisplayHistory, readSessionImageExport } from './sessions.ts'
 export type { SessionHost, SessionHostDeps, SessionInstance } from './sessions.ts'
 
 export { createConversationSession } from './service.ts'

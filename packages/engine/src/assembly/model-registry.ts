@@ -8,10 +8,8 @@ import type {
   MagicHome,
   ModelChoice,
   ModelSwitchRequest,
-  PrefsSetRequest,
   SessionId,
   SettingsAction,
-  StatusLineConfig,
   Timestamp,
 } from '@magic/protocol'
 import {
@@ -25,11 +23,10 @@ import {
   type ModelSwitchResult,
 } from '@magic/agent-core'
 import type { CodingOrInjection } from '../coding-defaults.ts'
-import { isSqliteBusyError } from '../data/schema.ts'
 import type { RecordsStore } from '../data/index.ts'
-import { loadConfig, loadPreferences, type LoadedConfig } from '../state/index.ts'
+import { loadConfig, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
-import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
+import { modelCatalog, tierForModel, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
 import type { AgentSession } from './agent-assembly/session.ts'
 
@@ -69,7 +66,6 @@ export type ModelDomain = {
   readonly refreshModels: (provider?: string) => Promise<void>
   readonly saveModelSettings: (action: Extract<SettingsAction, { type: 'provider.save' | 'model.configure' | 'model.override' }>) => Promise<void>
   readonly removeProviderCommand: (provider: string) => Promise<void>
-  readonly setPrefsCommand: (request: PrefsSetRequest) => Promise<void>
   readonly listWeb: () => Promise<void>
   readonly configureWebCommand: (provider: string | null) => Promise<void>
   readonly refreshSettings: () => Promise<void>
@@ -98,15 +94,6 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const { loaded, magic, environment, fetch, now, sink, forwardStamper, recordsStore } = deps
   const savedAgent = deps.savedAgent
 
-  const initialPrefs = loadPreferences({ magic }).preferences
-  let statusLineConfig: StatusLineConfig | undefined = initialPrefs.statusLine
-  let turnDuration = initialPrefs.turnDuration ?? 'elapsed'
-  let themePreset = initialPrefs.theme?.preset ?? 'crisp-obsidian'
-  let themeMode = initialPrefs.theme?.mode ?? 'auto'
-  let spinnerStyle = initialPrefs.motion?.style ?? 'starburst'
-  let experimentalVoice = initialPrefs.experimental?.voice === true
-  let inputMode = initialPrefs.inputMode ?? 'queue'
-
   const modelSource = createModelConfiguration({
     loaded,
     magic,
@@ -131,32 +118,14 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   let initialModels: ModelRegistry | undefined
   const modelsOf = (): ModelRegistry | undefined => deps.chain() === undefined ? initialModels : deps.chain()!.models
   if (deps.modelGateway === undefined) {
-    const resumed = deps.startup !== undefined && recordsStore.hasEntries(deps.startup)
-    const sessionSummary = resumed ? (() => {
-      try {
-        return recordsStore.readSessionSummary(deps.startup!)
-      } catch (error) {
-        if (isSqliteBusyError(error)) throw error
-        return undefined
-      }
-    })() : undefined
-    const resumedFromSession = sessionSummary?.model !== undefined && sessionSummary.modelProvider !== undefined
-      ? (() => {
-          const provider = sessionSummary.modelProvider
-          const model = sessionSummary.model
-          const matchedTier = (['cantrip', 'spell', 'arcane'] as const).find(tier => {
-            const ref = modelSource.configured?.[tier]
-            return ref !== undefined && ref.provider === provider && ref.model === model
-          })
-          return {
-            choice: matchedTier ?? modelSource.defaultTier ?? ('cantrip' as ModelChoice),
-            provider,
-            model,
-          }
-        })()
-      : undefined
-    const savedSelection = savedAgent?.model ?? resumedFromSession
-    if (resumed && savedAgent === undefined && savedSelection === undefined) {
+    // 尚无对话条目的战报也可以在首次回复前选定模型。
+    const { startup } = deps
+    const summary = startup === undefined ? undefined : recordsStore.readSessionSummary(startup)
+    const { model, modelProvider: provider, modelChoice } = summary ?? {}
+    const savedSelection = savedAgent?.model ?? (provider !== undefined && model !== undefined
+      ? { choice: modelChoice ?? tierForModel(modelSource.configured, provider, model, modelSource.defaultTier), provider, model }
+      : undefined)
+    if (savedSelection === undefined && savedAgent === undefined && startup !== undefined && recordsStore.hasEntries(startup)) {
       throw new Error('该工作缺少已保存的模型组合，无法按历史接回——请在 /config · 模型与连接 配置模型档位，/model 切到档位后继续；历史记录已保留')
     }
     const initial = savedSelection === undefined
@@ -183,7 +152,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     return { ok: true }
   }
 
-  const commitModel = (checked: ModelSwitchResult): ModelSwitchResult => {
+  const commitModel = (checked: ModelSwitchResult, defaultTier?: ModelChoice): ModelSwitchResult => {
     const models = modelsOf()
     const session = deps.chain()
     if (deps.readonlyWake === true) {
@@ -198,6 +167,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }
     }
+    let identity: CollabMember | undefined
     let result: ModelSwitchResult
     if (session === undefined) {
       if (models === undefined) result = { ok: false, reason: NO_REGISTRY }
@@ -217,10 +187,12 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     } else {
       try {
         const candidate = modelSource.registry(checked.selection, session.stamper)
-        const identity = recordsStore.collaboration.getMemberBySession(session.session)
+        identity = recordsStore.collaboration.getMemberBySession(session.session)
         if (identity !== undefined) {
           recordsStore.collaboration.updateMemberModel(identity.collabId, identity.name, checked.selection, now())
         }
+        const { model, provider, choice } = checked.selection
+        recordsStore.setSessionModel(session.session, model, provider, choice)
         session.models = candidate
         result = checked
       } catch (error) {
@@ -253,10 +225,9 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     sink.emit(forwardStamper.stamp('model.switched', switchedData))
 
     if (result.ok) {
-      const currentMember = recordsStore.collaboration.getMemberBySession(session.session)
-      if (result.selection.choice !== undefined && (currentMember === undefined || currentMember.name === 'coordinator')) {
+      if (defaultTier !== undefined && (identity === undefined || identity.name === 'coordinator')) {
         const recordMiss = forwardStamper.stamp('error', { message: '模型已切换，但开局档位记录未写回（配置可能被并发修改）；下次切档会再试' })
-        void modelSource.persistDefaultTier(result.selection.choice).then(ok => {
+        void modelSource.persistDefaultTier(defaultTier).then(ok => {
           if (!ok) { try { sink.emit(recordMiss) } catch { /* 迟到通知无处可去 */ } }
         }).catch(() => {
           try { sink.emit(recordMiss) } catch { /* 同上 */ }
@@ -280,7 +251,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
           config: request,
           modelInfoOf: modelSource.knownModel,
         })
-    return commitModel(checked)
+    return commitModel(checked, request.choice)
   }
 
   const applyModel = (selection: AgentModelConfig): ModelSwitchResult =>
@@ -388,44 +359,6 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     emitWebState(note, saved)
   }
 
-  const setPrefsCommand = async (request: PrefsSetRequest): Promise<void> => {
-    const outcome = await modelSource.setPrefs(request)
-
-    if (outcome.ok) {
-      const prefs = loadPreferences({ magic }).preferences
-      statusLineConfig = prefs.statusLine
-      turnDuration = prefs.turnDuration ?? 'elapsed'
-      themePreset = prefs.theme?.preset ?? 'crisp-obsidian'
-      themeMode = prefs.theme?.mode ?? 'auto'
-      spinnerStyle = prefs.motion?.style ?? 'starburst'
-      experimentalVoice = prefs.experimental?.voice === true
-      inputMode = prefs.inputMode ?? 'queue'
-    }
-
-    const changed: string[] = []
-    if (request.statusLine !== undefined) changed.push('状态行')
-    if (request.theme !== undefined) changed.push('主题')
-    if (request.motionStyle !== undefined) changed.push('动效图标')
-    if (request.turnDuration !== undefined) changed.push('本轮耗时')
-    if (request.inputMode !== undefined) changed.push('输入方式')
-    if (request.voice !== undefined) changed.push('语音输入')
-
-    sink.emit(
-      deps.requireActiveStamper().stamp('prefs.state', {
-        ...(statusLineConfig === undefined ? {} : { statusLine: statusLineConfig }),
-        turnDuration,
-        themePreset,
-        themeMode,
-        spinnerStyle,
-        voice: experimentalVoice,
-        inputMode,
-        note: outcome.ok
-          ? `已更新：${changed.join(' · ')}`
-          : `${changed.join(' · ')}没改成——${outcome.reason}`,
-      }),
-    )
-  }
-
   const removeProviderCommand = async (provider: string): Promise<void> => {
     const outcome = await modelSource.remove(provider)
     if (!outcome.ok) {
@@ -459,19 +392,9 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     refreshModels,
     saveModelSettings,
     removeProviderCommand,
-    setPrefsCommand,
     listWeb,
     configureWebCommand,
     refreshSettings: async () => {
-      const current = loadPreferences({ magic }).preferences
-      statusLineConfig = current.statusLine
-      turnDuration = current.turnDuration ?? 'elapsed'
-      themePreset = current.theme?.preset ?? 'crisp-obsidian'
-      themeMode = current.theme?.mode ?? 'auto'
-      spinnerStyle = current.motion?.style ?? 'starburst'
-      experimentalVoice = current.experimental?.voice === true
-      inputMode = current.inputMode ?? 'queue'
-      modelSource.syncPreferences()
       await modelSource.sync()
     },
     contextWindowOf,

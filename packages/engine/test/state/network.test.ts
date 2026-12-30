@@ -24,9 +24,11 @@ import {
   signClusterHandshake,
   stateRevisionPathOf,
   updateClusterPeerEndpoint,
+  updateCompanionPairing,
   verifyClusterCertificate,
   verifyClusterHandshake,
 } from '../../src/state/index.ts'
+import { legacyEd25519 } from '../support/legacy-node.ts'
 
 const temps: string[] = []
 
@@ -41,6 +43,23 @@ afterEach(() => {
     const dir = temps.pop()!
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('伴侣配对绑定证书指纹，磁盘仅留设备摘要，重置配对同时清除伴侣', async () => {
+  const magic = makeTempMagic('companion')
+  const endpoint = 'mini.local:47471'
+  const result = await updateCompanionPairing(magic, { type: 'companion.issue', name: 'iPhone', endpoint })
+  if (!result.ok || !result.encodedInvite) throw new Error('未生成配对信息')
+  const invite = JSON.parse(result.encodedInvite)
+  const loaded = loadNetworkFile(magic)
+  if (!loaded.ok) throw new Error(loaded.error)
+  const identity = loaded.network.identity!
+  const key = new X509Certificate(identity.certificate).publicKey.export({ type: 'spki', format: 'der' })
+  expect(invite).toEqual({ role: 'companion', endpoint, nodeId: clusterNodeIdOf(key), token: expect.any(String) })
+  expect(JSON.stringify(loaded.network)).not.toContain(invite.token)
+  expect(decodeClusterInvite(result.encodedInvite)).toBeUndefined()
+  const reset = await resetClusterPairing(magic)
+  expect(reset.ok && reset.network.companions).toEqual([])
 })
 
 describe('cluster-codec 校验', () => {
@@ -214,28 +233,6 @@ describe('ECDSA P-256 身份、X.509 DER 证书与握手摘要签名', () => {
     const alice = generateClusterIdentity()
     expect(verifyClusterCertificate(alice.identity.certificate, unsupportedPubB64u, unsupportedNodeId).ok).toBe(false)
 
-    // 合成历史 Ed25519 节点身份（固定时间戳测试夹具），确保升级迁移前已有配置仍可校验与握手。
-    const legacyEd25519 = {
-      nowMs: 1_797_270_000_000,
-      nodeId: 'c1484ceb4d14958e18b11cc7f3d0a1ed59399842e64bd65be9904bfcada0d2e1',
-      publicKey: 'MCowBQYDK2VwAyEA8eDSRcI5MMV8ywATDy0KPG6APE7fUeKKHKj5SDqIoJ0',
-      privateKey: 'MC4CAQAwBQYDK2VwBCIEILeZ-_1Euy1kZcLLU75eGIlgyWhx_Yov47ugl0U34Jd5',
-      certificate: [
-        '-----BEGIN CERTIFICATE-----',
-        'MIIB6TCCAZugAwIBAgIBATAFBgMrZXAwXDFaMFgGA1UEAwxRbi1jMTQ4NGNlYjRk',
-        'MTQ5NThlMThiMTFjYzdmM2QwYTFlZC41OTM5OTg0MmU2NGJkNjViZTk5MDRiZmNh',
-        'ZGEwZDJlMS5tYWdpYy5pbnZhbGlkMB4XDTI2MTIxNDE3MzUwMFoXDTM2MTIxMTE3',
-        'NDAwMFowXDFaMFgGA1UEAwxRbi1jMTQ4NGNlYjRkMTQ5NThlMThiMTFjYzdmM2Qw',
-        'YTFlZC41OTM5OTg0MmU2NGJkNjViZTk5MDRiZmNhZGEwZDJlMS5tYWdpYy5pbnZh',
-        'bGlkMCowBQYDK2VwAyEA8eDSRcI5MMV8ywATDy0KPG6APE7fUeKKHKj5SDqIoJ2j',
-        'gYEwfzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjBcBgNVHREEVTBT',
-        'glFuLWMxNDg0Y2ViNGQxNDk1OGUxOGIxMWNjN2YzZDBhMWVkLjU5Mzk5ODQyZTY0',
-        'YmQ2NWJlOTkwNGJmY2FkYTBkMmUxLm1hZ2ljLmludmFsaWQwBQYDK2VwA0EADNIl',
-        'esuWgDvqTHGRsWL2jPnwyWO3dU5bPAPSS6mhDvwsgtqQh6aeu1I63B1M6vqyFb4C',
-        'PN2i4ZLw7iMgq4kPAw==',
-        '-----END CERTIFICATE-----',
-      ].join('\n'),
-    }
     expect(clusterNodeIdOfPublicKeyB64u(legacyEd25519.publicKey)).toBe(legacyEd25519.nodeId)
     expect(privateKeyPemOf(legacyEd25519.privateKey)).toContain('BEGIN PRIVATE KEY')
     expect(

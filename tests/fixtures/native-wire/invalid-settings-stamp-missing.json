@@ -1,15 +1,13 @@
 {
-  "family": "SettingsRequest",
+  "family": "NativeRequest",
   "valid": false,
   "message": {
+    "t": "companion.settings.apply",
     "request": "settings-one",
     "action": {
       "type": "sources.set",
       "source": "skills.sources",
       "paths": []
-    },
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "home": "/tmp/synthetic"
+    }
   }
 }

@@ -10,6 +10,7 @@
  * 与旧行为的分界：执行者**不再自缩**（`considerShrink` 退役）——「闲半秒自杀」由
  * 管理者按组判。宽限的计时锚是**组级**的：组内任何成员回活、或窗口重新接上，计时清零。
  */
+import { canAutoConsume } from '../../data/index.ts'
 import type { Executor } from '../executor-control.ts'
 import { sendToExecutor as send } from '../executor-control.ts'
 import type { ManagerContext } from './context.ts'
@@ -79,7 +80,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
       const { session } = executor.run
       if (session === null) return { action: 'continue' }
       const rows = store.serviceFor(session).inputs.list()
-      return rows.some(one => one.state === 'pending' || one.state === 'executing')
+      return rows.some(one => canAutoConsume(one) || one.state === 'executing')
         ? { action: 'stop', status: 'handled', reason: 'pending-inputs' }
         : { action: 'continue' }
     },

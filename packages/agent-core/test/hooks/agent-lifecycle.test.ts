@@ -353,9 +353,10 @@ describe('agent-lifecycle · beforeToolCall / afterToolCall / onFinally', () => 
 })
 
 describe('agent-lifecycle · TurnOrigin 隔离与传递', () => {
-  test('isMergeableTextInput 拒绝非 user 来源与带 originId 的输入', () => {
+  test('isMergeableTextInput 拒绝监督目标、非 user 来源与带 originId 的输入', () => {
     expect(isMergeableTextInput({ text: 'hello' })).toBe(true)
     expect(isMergeableTextInput({ text: 'hello', origin: 'user' })).toBe(true)
+    expect(isMergeableTextInput({ text: 'hello', goal: true })).toBe(false)
     expect(isMergeableTextInput({ text: 'hello', origin: 'schedule' })).toBe(false)
     expect(isMergeableTextInput({ text: 'hello', origin: 'goal' })).toBe(false)
     expect(isMergeableTextInput({ text: 'hello', origin: 'background' })).toBe(false)

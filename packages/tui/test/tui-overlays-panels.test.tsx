@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToString } from 'ink'
 import { createElement as h } from 'react'
+import { createVoiceEditor } from '../src/boards/settings/voice-config.ts'
 import { dockHeightOf } from '../src/components/app.ts'
 import { resolveActiveOverlay } from '../src/store/overlaySlice.ts'
 import { ThemeProvider } from '../src/theme/context.tsx'
@@ -62,6 +63,7 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
     'background-detail',
     'collaboration-records',
     'config',
+    'voice-config',
     'statusline',
     'session',
     'session-actions',
@@ -87,7 +89,7 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
     'schedule-runs',
   ]
 
-  test('all 34 Picker.source values map directly to typed non-legacy descriptors', () => {
+  test('all Picker.source values map directly to typed non-legacy descriptors', () => {
     for (const source of ALL_SOURCES) {
       const view = viewWithPicker({ source, rows: SAMPLE_ROWS, selected: 0, filter: source === 'paths' ? '' : undefined })
       const resolved = resolveActiveOverlay(view)
@@ -102,19 +104,19 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
   })
 })
 
-describe('T4 · all 13 mid-tier inline panels render border-free with height parity across 100 and 60 columns', () => {
-  test('QuestionOverlay reuses WorkGraphView confirm mode and matches height budget', () => {
+describe('T4 · all mid-tier inline panels render border-free with height parity across 100 and 60 columns', () => {
+  test('QuestionOverlay renders clean summary without legacy WorkGraphView and matches height budget', () => {
     const question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }> = {
       kind: 'choice-input',
-      requestId: 'q-dag',
+      requestId: 'q-confirm',
       session: 'origin',
-      title: 'Authorize WorkGraph DAG',
-      summary: ['5 nodes across 3 stages'],
-      approveLabel: 'Approve DAG & spawn ready workers',
+      title: 'Confirm Action',
+      summary: ['Summary line 1', 'Summary line 2'],
+      approveLabel: 'Approve',
       feedbackLabel: 'Feedback / constraint',
       selected: 0,
       feedback: '',
-      note: 'Workers start after confirmation.',
+      note: 'Proceed after confirmation.',
     }
     const base = createView()
     const view: ShellView = {
@@ -125,7 +127,9 @@ describe('T4 · all 13 mid-tier inline panels render border-free with height par
     for (const columns of [100, 60]) {
       const { text, lineCount } = renderHost(view, columns, 36)
       assertCleanPanelFrame(text)
-      expect(text).toContain('Authorize WorkGraph DAG')
+      expect(text).toContain('Confirm Action')
+      expect(text).toContain('Summary line 1')
+      expect(text).not.toContain('Stage 1')
       expect(lineCount).toBe(overlayHeightOf(view, columns, 36, 8)!)
       expect(dockHeightOf(view, columns, 36)).toBeGreaterThanOrEqual(lineCount)
     }
@@ -138,11 +142,11 @@ describe('T4 · all 13 mid-tier inline panels render border-free with height par
         view: viewWithPicker(
           {
             source: 'collaboration',
-            title: '整件工作 · 主会话',
-            tabs: [{ label: '协作', active: true }, { label: '后台命令', active: false }],
-            rows: [{ label: '向所有成员补充', meta: '发送共同要求', current: false, value: 'broadcast' }],
+            rows: [
+              { label: 't1 回调校验', meta: '', current: false, value: 'task:t1' },
+              { label: 't2 补充复核', meta: '', current: false, value: 'task:t2' },
+            ],
             selected: 0,
-            hint: 'Esc 返回',
           },
           { collaboration: collaborationFixture },
         ),
@@ -159,6 +163,11 @@ describe('T4 · all 13 mid-tier inline panels render border-free with height par
           hint: 'Use Enter to open',
         }),
         needle: 'Settings',
+      },
+      {
+        name: 'Voice settings',
+        view: viewWithPicker(createVoiceEditor().picker(createView(), 3)),
+        needle: '转写后端',
       },
       {
         name: 'StatusLineOverlay',

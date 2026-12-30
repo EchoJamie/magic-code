@@ -18,7 +18,9 @@ import {
   CLUSTER_PATH,
   CLUSTER_PROTOCOL,
   CLUSTER_SLOW_CONSUMER_GRACE_MS,
+  COMPANION_PATH,
   decodeClusterWireMessage,
+  decodeNativeMessage,
   parseClusterEndpoint,
   type ClusterAction,
   type ClusterErrorCode,
@@ -33,25 +35,30 @@ import {
   type ClusterProjection,
   type ClusterWireMessage,
   type MagicHome,
+  type Wire,
 } from '@magic/protocol'
+import type { Link } from './wire.ts'
 import {
   certificatePemOf,
   clusterDnsNameOf,
   clusterNodeIdOfPublicKeyB64u,
   commitInboundPairing,
   commitOutboundPairing,
+  companionDeviceId,
   defaultClusterNetworkFile,
   ensureClusterIdentity,
   exportClusterInvite,
   importClusterInvite,
   loadNetworkFile,
   privateKeyPemOf,
+  registerPushToken,
   removeClusterPeer,
   resetClusterPairing,
   setClusterListen,
   setClusterPeerEnabled,
   signClusterHandshake,
   updateClusterPeerEndpoint,
+  updateCompanionPairing,
   verifyClusterCertificate,
   verifyClusterHandshake,
 } from '../state/index.ts'
@@ -81,6 +88,7 @@ export type ClusterServiceTimings = {
 
 export type ClusterServiceOptions = {
   readonly magic: MagicHome
+  readonly acceptCompanion?: (link: Link) => void
   readonly name: string
   readonly softwareVersion: string
   readonly dataLocation?: string
@@ -135,6 +143,44 @@ export type ClusterService = {
 
 type InboundSocketData = {
   readonly connId: number
+  readonly deviceId?: string
+}
+
+/** 伴侣仅接入原生控制面，不加入节点路由，也不接收本机管理权限。 */
+function companionSocket(magic: MagicHome, ws: ServerWebSocket<InboundSocketData>) {
+  const receivers: Array<(message: Wire) => void> = []
+  const onClose: Array<() => void> = []
+  const link: Link = {
+    get closed() { return ws.readyState !== WebSocket.OPEN },
+    close() { ws.close() },
+    send(message) { return !link.closed && ws.send(JSON.stringify(message)) !== 0 },
+    onMessage(listener) { receivers.push(listener) },
+    onClose(listener) { onClose.push(listener) },
+  }
+  return {
+    link,
+    disconnected() { for (const listener of onClose) listener() },
+    receive(text: string) {
+      let value: unknown
+      try { value = JSON.parse(text) } catch { ws.close(1007, 'invalid-json'); return }
+      const message = decodeNativeMessage(value)
+      if (!message || message.t === 'hello' || message.t === 'native.cluster.action' || message.t === 'native.engine.stop') {
+        ws.close(1008, 'companion-only')
+        return
+      }
+      if (message.t === 'companion.push.register') {
+        void registerPushToken(magic, ws.data.deviceId!, message.token).then(result => {
+          link.send({ t: 'companion.result', request: message.request, error: result.ok ? undefined : result.error })
+        })
+        return
+      }
+      if (message.t === 'native.question.answer' && message.answer.kind === 'secret-auth') {
+        link.send({ t: 'native.action.result', request: message.request, serviceInstance: message.serviceInstance, ok: false, error: '请在引擎所在的 Mac 上完成认证' })
+        return
+      }
+      for (const listener of receivers) listener(message)
+    },
+  }
 }
 
 type ActiveConnection = {
@@ -273,6 +319,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   let selfNodeId: ClusterNodeId | undefined
   let lastReconciledStamp: string | null | undefined
   let server: Server<InboundSocketData> | undefined
+  let advertisement: Bun.Subprocess | undefined
   let activeListenSignature: string | undefined
   let listening = false
   let listenError: string | undefined
@@ -288,6 +335,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
   const peers = new Map<ClusterNodeId, PeerRuntime>()
   const inboundConns = new Map<number, InboundConnection>()
+  const companions = new Map<ServerWebSocket<InboundSocketData>, ReturnType<typeof companionSocket>>()
   const subscribers = new Set<(projection: ClusterProjection) => void>()
   const peerMessageListeners = new Set<(nodeId: ClusterNodeId, msg: ClusterWireMessage) => void>()
   const peerStateListeners = new Set<
@@ -353,6 +401,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       listening,
       ...(listenError === undefined ? {} : { listenError }),
       peers: peerList,
+      companions: network.companions?.map(({ id, name }) => ({ id, name })),
     }
   }
 
@@ -1567,6 +1616,12 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const inboundWrappers = new Map<number, ActiveConnection>()
 
   const stopListener = async (): Promise<void> => {
+    if (advertisement) {
+      advertisement.kill()
+      await advertisement.exited
+      advertisement = undefined
+    }
+    for (const ws of companions.keys()) ws.close(1000, 'listener-stopped')
     for (const conn of [...inboundConns.values()]) {
       if (conn.handshakeTimer !== undefined) {
         clearTimeout(conn.handshakeTimer)
@@ -1652,6 +1707,15 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         },
         fetch(req, srv) {
           const url = new URL(req.url)
+          if (url.pathname === COMPANION_PATH && options.acceptCompanion) {
+            const token = req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1]
+            const deviceId = token && companionDeviceId(token)
+            if (!deviceId || !network.companions?.some(device => device.id === deviceId)) {
+              return new Response('Unauthorized', { status: 401 })
+            }
+            if (srv.upgrade(req, { data: { connId: nextInboundConnId++, deviceId } })) return
+            return new Response('Upgrade Failed', { status: 400 })
+          }
           if (url.pathname !== CLUSTER_PATH) {
             return new Response('Not Found', { status: 404 })
           }
@@ -1674,13 +1738,18 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           maxPayloadLength: CLUSTER_BUSINESS_MAX_FRAME_BYTES,
           backpressureLimit: CLUSTER_MAX_SEND_BACKLOG_BYTES,
           closeOnBackpressureLimit: false,
-          sendPings: false,
           drain(ws) {
             inboundWrappers.get(ws.data.connId)?.drain()
           },
           open(ws) {
             if (closed) {
               ws.close(1001, 'service-closed')
+              return
+            }
+            if (ws.data.deviceId !== undefined) {
+              const socket = companionSocket(options.magic, ws)
+              companions.set(ws, socket)
+              options.acceptCompanion!(socket.link)
               return
             }
             let unauthCount = 0
@@ -1726,6 +1795,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             }
           },
           message(ws, raw) {
+            if (ws.data.deviceId !== undefined) {
+              companions.get(ws)?.receive(raw.toString())
+              return
+            }
             const conn = inboundConns.get(ws.data.connId)
             if (conn === undefined || conn.closed) return
 
@@ -2046,6 +2119,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             }
           },
           close(ws) {
+            if (ws.data.deviceId !== undefined) {
+              companions.get(ws)?.disconnected()
+              companions.delete(ws)
+              return
+            }
             const conn = inboundConns.get(ws.data.connId)
             if (conn === undefined) return
             inboundConns.delete(ws.data.connId)
@@ -2069,6 +2147,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         },
       })
 
+      if (process.platform === 'darwin' && options.acceptCompanion && !['localhost', '127.0.0.1', '::1'].includes(listen.host)) {
+        advertisement = Bun.spawn(['/usr/bin/dns-sd', '-R', options.name, '_magiccode._tcp', 'local', String(listen.port)], {
+          stdout: 'ignore', stderr: 'ignore',
+        })
+      }
       listening = true
       listenError = undefined
       activeListenSignature = signature
@@ -2113,6 +2196,9 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     const previousAccessKey = network.identity?.accessKey
     network = loaded.network
     selfNodeId = loaded.nodeId
+    for (const ws of companions.keys()) {
+      if (!network.companions?.some(device => device.id === ws.data.deviceId)) ws.close(1008, 'revoked')
+    }
 
     // 若本机 accessKey 被轮换（如外部或内部触发了 pairing.reset），立刻断掉所有历史连接（含在途入站握手）
     const accessKeyRotated =
@@ -2364,6 +2450,12 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
       return enqueueOp(async () => {
         switch (action.type) {
+          case 'companion.issue':
+          case 'companion.revoke': {
+            const res = await updateCompanionPairing(options.magic, action)
+            if (res.ok && started) await reconcile()
+            return { ...res, projection: buildProjection() }
+          }
           case 'listen.set': {
             const res = await setClusterListen(options.magic, {
               enabled: action.enabled,

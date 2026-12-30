@@ -1,6 +1,6 @@
 import { ARCHIVED_NOTE, resumeLineText, type EventDataOf, type SessionManagement, type SessionManagementResult } from '@magic/protocol'
 import { summarize } from '@magic/agent-core'
-import type { RecordsStore } from '../data/index.ts'
+import { canAutoConsume, type RecordsStore } from '../data/index.ts'
 import { captureCollaborationNative } from './work-coordination-native.ts'
 import { canArchiveRun, type RunRecord } from './facts.ts'
 import type { EngineHookRegistry } from './manager/hooks.ts'
@@ -54,9 +54,7 @@ export function createSessionManagement(input: {
         if (run !== undefined && !canArchiveRun(run)) {
           return { action: 'stop', status: 'rejected', reason: '工作仍在执行或资源状态待确认' }
         }
-        if (executor !== undefined && store.serviceFor(member).inputs.list().some(
-          row => row.state === 'pending' && row.reason === undefined,
-        )) {
+        if (executor !== undefined && store.serviceFor(member).inputs.list().some(canAutoConsume)) {
           return { action: 'stop', status: 'rejected', reason: '仍有等待消费的输入' }
         }
       }

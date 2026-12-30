@@ -1,11 +1,9 @@
 {
-  "family": "SettingsResult",
+  "family": "NativeResponse",
   "valid": true,
   "message": {
+    "t": "companion.result",
     "request": "settings-one",
-    "error": "配置已改变，请重新读取",
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "saved": false
+    "error": "配置已改变，请重新读取"
   }
 }

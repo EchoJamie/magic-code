@@ -391,7 +391,7 @@ describe('T2 main-screen zones and invariants', () => {
     expect(narrow.plainText).toContain('…')
   })
 
-  test('StatusBar separates semantic cells via Flexbox gap (zero `·`), colors context warnings, stays single-line at 60 cols, and keeps statusLinePreview contract', () => {
+  test('StatusBar separates semantic cells via Flexbox gap (zero `·`), colors context warnings, stays single-line at 60 cols, and shares field samples with Mac settings', () => {
     const theme = resolveTheme()
     const view = createView()
     const normal = renderDark(
@@ -450,12 +450,10 @@ describe('T2 main-screen zones and invariants', () => {
     expect(nonEmptyLines.length).toBe(1)
     expect(narrow.plainText).toContain('Spell')
 
-    const preview = statusLinePreview({ cells: ['model', 'branch', 'context'], color: true }, 80, false)
-    expect(preview.separator).toBe('   ')
-    expect(preview.segments[0]).toEqual({ text: '●', dynamic: true })
-    expect(preview.segments[1]?.text).toBe(' Working')
-    expect(preview.colors.length).toBe(10)
-    expect(preview.text).not.toContain('·')
+    const preview = statusLinePreview()
+    expect(preview.heading).toBe('● Working')
+    expect(preview.cells.find(cell => cell.kind === 'model')?.text).toBe('   Spell')
+    expect(preview.cells.every(cell => !cell.text.includes('·'))).toBe(true)
   })
 
   test('model.switched updates bottom Toast without polluting conversation settled rows', () => {

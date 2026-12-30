@@ -111,7 +111,7 @@ export function assertEntryShape(entry: NewEntry): void {
   if (entry.kind === 'user') {
     if (entry.payload !== undefined && !isUserPayload(entry.payload)) {
       throw new Error(
-        'user 条目的载荷只装这次交代带出去的材料——两形：`{ refs: [{ kind, at, marker, source, ' +
+        'user 条目的载荷可记录正文标记 annotations 和材料：`{ refs: [{ kind, at, marker, source, ' +
           'label }] }`（带位置引用；图片分支 `{ kind: "image", name, mime, blob }` 不带 text，' +
           '内容是字节；文件 / 目录 / 技能因由模型按需自读，text 为可选）或 `{ skills: [{ name, ' +
           'source, label, text }] }`（旧形：无位置）；另可带 `notice: true`（内核自动投递的' +
@@ -124,7 +124,7 @@ export function assertEntryShape(entry: NewEntry): void {
   if (entry.kind === 'assistant') {
     if (entry.payload !== undefined && !isAssistantPayload(entry.payload)) {
       throw new Error(
-        'assistant 载荷只接受 reasoning 字符串与伴随思考的 reasoningState',
+        'assistant 载荷只接受思考文本、耗时与协议状态',
       )
     }
     return
@@ -247,8 +247,9 @@ function isPlanStepStatus(value: unknown): boolean {
 /** 思考协议数据。 */
 function isAssistantPayload(payload: unknown): payload is AssistantPayload {
   if (!isRecord(payload)) return false
-  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningState', 'hasToolCalls'].includes(key))) return false
+  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningMs', 'reasoningState', 'hasToolCalls'].includes(key))) return false
   if (typeof payload['reasoning'] !== 'string') return false
+  if (payload['reasoningMs'] !== undefined && typeof payload['reasoningMs'] !== 'number') return false
   if (payload['hasToolCalls'] !== undefined && payload['hasToolCalls'] !== true) return false
   const state = payload['reasoningState']
   if (state === undefined) return true // 旧记录
@@ -265,29 +266,15 @@ function isContent(value: unknown): value is Content {
   return isRecord(value) && (typeof value['text'] === 'string' || typeof value['blob'] === 'string')
 }
 
-/**
- * `user` 条目的载荷——**只认那两形**：`{ refs: [...] }` 与 `{ skills: [...] }`。
- *
- * 两条判据，缺一不可：
- * - **只许这两个键**（可以只来一个，也可以两个都在）——载荷凭空多出别的键（比如把工具条目的
- *   `{ id, name, args }` 错位到 `user` 头上）当场拒。这正是「kind 与载荷强对应」这道硬闸在
- *   `user` 这一格的形态：**放行两种形状，不是放行一切形状**。
- * - **每一项该有的都在**——缺了位置 / 标记 / 身份 / 正文，那份材料就复原不出来（或复原得
- *   不是地方），而它正是这条载荷存在的理由（重放依据）。故写死在这儿，与 `tool-result`
- *   那条同一姿势。标签（`label`）不查：它只影响「来源怎么念」，缺了照收。
- *
- * ## 两形的分工（为什么不是一种）
- *
- * - `refs`：带位置（`at` ＋ `marker`）、有序——正文里那一处处引用，
- *   每一处连同**它的身份与实际交付内容**；
- * - `skills`（旧形）：**按绑定时序、没有位置**。旧记录照读；旧调用方
- *   （无人值守脚本的 `{ skills }`）递进来的那一份也照旧落在这儿——**不替它编一个 `at`**。
- */
+/** refs 记录实际材料，annotations 标记正文中的引用，skills 为旧版材料。 */
 function isUserPayload(payload: unknown): payload is UserPayload {
   if (!isRecord(payload)) return false
-  if (Object.keys(payload).some((key) => key !== 'skills' && key !== 'refs' && key !== 'notice' && key !== 'background' && key !== 'handoff')) {
+  if (Object.keys(payload).some((key) => key !== 'skills' && key !== 'refs' && key !== 'annotations' && key !== 'notice' && key !== 'background' && key !== 'handoff')) {
     return false
   }
+
+  const annotations = payload['annotations']
+  if (annotations !== undefined && !Array.isArray(annotations)) return false
 
   const skills = payload['skills']
   if (skills !== undefined && !isUsedSkills(skills)) return false
@@ -307,7 +294,7 @@ function isUserPayload(payload: unknown): payload is UserPayload {
   if (handoff !== undefined && handoff !== true) return false
 
   // 空载荷（一个键都没有）不算「带了材料」——它是「没有载荷」写错了地方
-  return skills !== undefined || refs !== undefined || notice === true || handoff === true
+  return skills !== undefined || refs !== undefined || annotations !== undefined || notice === true || handoff === true
 }
 
 /** 旧形：技能材料三件齐全（名字 / 来源 / 正文）。 */

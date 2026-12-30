@@ -39,23 +39,23 @@ function fixture(collaboration = true) {
   return { shell, spy, update, pick, ps, copied }
 }
 
-test('/ps 裸命令直接打开成员页，空成员仍可切后台，不发送模型输入', () => {
+test('/ps 裸命令在无协作且有后台命令时智能落后台页，可切回空协作页，不发送模型输入', () => {
   const f = fixture(false)
   f.ps()
   let dock = f.shell.getView().dock
-  expect(dock.kind === 'picker' && dock.picker.source).toBe('collaboration')
-  expect(dock.kind === 'picker' && dock.picker.hint).toContain('没有协作成员')
-  f.shell.key({ kind: 'tab' }); dock = f.shell.getView().dock
   expect(dock.kind === 'picker' && dock.picker.source).toBe('background')
   expect(dock.kind === 'picker' && dock.picker.rows).toHaveLength(2)
+  f.shell.key({ kind: 'tab' }); dock = f.shell.getView().dock
+  expect(dock.kind === 'picker' && dock.picker.source).toBe('collaboration')
+  expect(dock.kind === 'picker' && dock.picker.rows).toHaveLength(0)
   // 本地命令会留一条 `local` 的本地输入记录（与其他 slash 一致）；**不发给模型**
   expect(f.spy.commands.some(one => one.type === 'collaboration.input' || one.type === 'background.stop')).toBe(false)
   expect(f.spy.commands.some(one => one.type === 'input.submit' && one.local !== true)).toBe(false)
 })
 
-test('两个 tab 保留对象身份，更新不按旧行号跳对象；Enter 只看详情，明确停止绑定原执行代次', () => {
+test('三个 tab 保留对象身份，更新不按旧行号跳对象；Enter 只看详情，明确停止绑定原执行代次', () => {
   const f = fixture()
-  f.ps(); f.shell.key({ kind: 'tab' }); f.shell.key({ kind: 'down' })
+  f.ps(); f.shell.key({ kind: 'shift+tab' }); f.shell.key({ kind: 'down' })
   f.shell.key({ kind: 'shift+tab' }); f.shell.key({ kind: 'tab' })
   let dock = f.shell.getView().dock
   expect(dock.kind === 'picker' && dock.picker.rows[dock.picker.selected]?.value).toBe(backgroundKey(commands[1]!))
@@ -75,7 +75,7 @@ test('主屏 Tab 共用页面，Esc 恢复草稿光标与引用；自然结束�
   const f = fixture()
   f.shell.key({ kind: 'paste', text: '保留🙂完整草稿' }); f.shell.key({ kind: 'left' })
   const before = f.shell.getView()
-  f.shell.key({ kind: 'tab' }); f.shell.key({ kind: 'tab' }); f.pick(backgroundKey(commands[1]!))
+  f.shell.key({ kind: 'tab' }); f.shell.key({ kind: 'shift+tab' }); f.pick(backgroundKey(commands[1]!))
   const command = commands[1]!
   f.update({ commands: [commands[0]!], waiting: [], result: { target: command, outcome: { ok: true, note: 'bg-1 已结束', finish: { id: command.id, command: command.command, outputPath: command.outputPath, ok: false, exit: 7 } } } })
   let dock = f.shell.getView().dock
@@ -98,15 +98,15 @@ test('主屏 Tab 共用页面，Esc 恢复草稿光标与引用；自然结束�
 
 test('未确认停止保留原因和重试，失联数量未知；明确后台等待不冒充等用户或工作动画', () => {
   const f = fixture(false)
-  f.ps(); f.shell.key({ kind: 'tab' }); f.pick(backgroundKey(commands[0]!))
+  f.ps(); f.pick(backgroundKey(commands[0]!))
   f.update({ commands: [{ ...commands[0]!, state: 'unconfirmed', reason: '回收尚未确认' }], waiting: [] })
   let dock = f.shell.getView().dock
-  expect(dock.kind === 'picker' && dock.picker.rows.some(one => one.label === '重试停止 bg-1')).toBe(true)
+  expect(dock.kind === 'picker' && dock.picker.rows.some(one => one.label === '重试停止后台命令 bg-1')).toBe(true)
   f.update({ commands, waiting: ['origin'] })
   expect(collaborationStatus(f.shell.getView()).state).toBe('background')
   f.update({ commands, waiting: [], unknown: true })
   dock = f.shell.getView().dock
-  expect(dock.kind === 'picker' && dock.picker.title).toContain('状态待确认')
+  expect(dock.kind === 'picker' && dock.picker.hint).toContain('状态待确认')
   expect(dock.kind === 'picker' && dock.picker.rows.some(one => one.value === 'stop')).toBe(false)
 })
 
@@ -164,7 +164,7 @@ test('模型编辑中后台与协作更新不抢焦点，逐层返回刷新编�
   f.spy.emit(event('collaboration.view', updated, { session: 'origin' }))
   expect(picker().source).toBe('collaboration')
   expect(picker().rows.some(row => row.label.includes('已更新'))).toBe(true)
-  f.shell.key({ kind: 'tab' })
+  f.shell.key({ kind: 'shift+tab' })
   expect(picker().source).toBe('background')
   expect(picker().rows.map(row => row.value)).toEqual([backgroundKey(commands[1]!)])
   f.pick(backgroundKey(commands[1]!))
@@ -188,7 +188,7 @@ test('模型编辑中后台与协作更新不抢焦点，逐层返回刷新编�
 test('面板式：后台列表与详情在 200/100/60 列下都不越宽，账与屏同源', async () => {
   const f = fixture()
   f.ps()
-  f.shell.key({ kind: 'tab' })
+  f.shell.key({ kind: 'shift+tab' })
   const list = f.shell.getView()
   for (const columns of [200, 100, 60]) {
     const frame = await show([list], { columns, rows: 40 })

@@ -30,6 +30,7 @@ import type {
   BackgroundFinish,
   BackgroundWait,
   Content,
+  InputAnnotation,
   InputRefEntry,
   PlanNote,
   RecordId,
@@ -66,6 +67,7 @@ function turnField(log: EntryLog): { turn?: TurnId } {
  * 本域没见过）。落账只用到这两样，中间的形态差由本类型吸收——**不编造链引用**。
  */
 export type ToolOutcome = {
+  readonly editPatch?: ToolResult['editPatch']
   readonly ok: boolean
   /** 面向模型的文本——条目正文（重放时逐字复原模型看到的那份）。 */
   readonly text: string
@@ -128,6 +130,7 @@ export function toolOutcomeOf(result: ToolResult): ToolOutcome {
     ...(result.skill === undefined ? {} : { skill: result.skill }),
     // 计划载荷同理——⚠️ 判 `undefined`（不在场）而非真假：`null` 是**清空**
     ...(result.plan === undefined ? {} : { plan: result.plan }),
+    ...(result.editPatch === undefined ? {} : { editPatch: result.editPatch }),
     // 读到哪儿了——同一条过手姿势
     ...(result.read === undefined ? {} : { read: result.read }),
     // 这一轮停在这儿——同一条（判 `true`：这一位是**声明**，不是可假的值）
@@ -193,6 +196,7 @@ export async function appendUserEntry(
   text: string,
   input: {
     readonly refs?: readonly InputRefEntry[]
+    readonly annotations?: readonly InputAnnotation[]
     /**
      * **这一条不是用户说的**——内核自己投的（例如后台命令跑完或内部判决通知）。
      * 它走的是同一条通道（要进上下文给模型看），只是载荷里记下**说话人**：
@@ -208,10 +212,11 @@ export async function appendUserEntry(
 ): Promise<RecordId | undefined> {
   const refs = input.refs ?? []
   const payload =
-    refs.length === 0 && input.notice !== true && input.background === undefined
+    refs.length === 0 && !input.annotations?.length && input.notice !== true && input.background === undefined
       ? undefined
       : {
           ...(refs.length === 0 ? {} : { refs }),
+          ...(input.annotations?.length ? { annotations: input.annotations } : {}),
           ...(input.notice === true ? { notice: true as const } : {}),
           ...(input.background === undefined ? {} : { background: input.background }),
         }
@@ -265,6 +270,7 @@ export function appendToolResultEntry(log: EntryLog, outcome: ToolOutcome): Reco
       output: outcome.content,
       ...(outcome.skill === undefined ? {} : { skill: outcome.skill }),
       ...(outcome.plan === undefined ? {} : { plan: outcome.plan }),
+      ...(outcome.editPatch === undefined ? {} : { editPatch: outcome.editPatch }),
       ...(outcome.background === undefined ? {} : { background: outcome.background }),
       ...(outcome.notExecuted === undefined ? {} : { notExecuted: outcome.notExecuted }),
       ...(outcome.cwd === undefined ? {} : { cwd: outcome.cwd }),

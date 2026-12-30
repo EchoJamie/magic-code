@@ -373,6 +373,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         ...(read === undefined ? {} : { read }),
         ...(outcome.skill === undefined ? {} : { skill: outcome.skill }),
         ...(outcome.plan === undefined ? {} : { plan: outcome.plan }),
+        ...(outcome.editPatch === undefined ? {} : { editPatch: outcome.editPatch }),
         ...(outcome.halt === true ? { halt: true as const } : {}),
         ...(outcome.background === undefined ? {} : { background: outcome.background }),
         ...(outcome.cwd === undefined ? {} : { cwd: outcome.cwd }),

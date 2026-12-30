@@ -347,7 +347,6 @@ export function routesCarryModelSwitch(): void {
     onImageExport: () => undefined,
     onMcpList: () => undefined,
     onMcpReconnect: () => undefined,
-    onPrefsSet: () => undefined,
     onWebList: () => undefined,
     onWebConfigure: () => undefined,
   }
@@ -509,10 +508,6 @@ describe('事件契约', () => {
       // （`/model` 的主体 ＋ 管理那一屏）；**新锚**：同一判据多一格，字面规则一个没动。
       // 保存 / 移除**这个动作**也不落库：它的痕在配置文件里（少了一条 / 多了一条）。
       'provider.catalog',
-      // 界面偏好同列——它是**写盘的答复**（痕在配置文件的 `statusLine` / `motion`
-      // 两格里），落库＝把同一份读数存第二遍。重放要的是「当时配成什么样」（读配置就有），
-      // 不是「某人在哪一屏上点过一下」。
-      'prefs.state',
       // 网页服务读数同列——痕在配置文件的 `web.provider` 里，读配置就有。
       'web.state',
       // Git / Worktree 状态同列——磁盘与仓库此刻快照（按需现读），不进持久事件账。
