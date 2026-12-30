@@ -468,6 +468,82 @@ describe('退避重试 · 假端点回环', () => {
     expect(result.attempts).toBe(1)
   })
 
+  test('网关 HTML 404 → 瞬时档退避重试并在恢复后无重复输出', async () => {
+    const slept = recorder()
+    const html404 = () =>
+      new Response(
+        '<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1><hr><center>nginx</center></body></html>',
+        { status: 404, statusText: 'Not Found', headers: { 'content-type': 'text/html; charset=utf-8' } },
+      )
+    const { fetch, requests } = endpoint([html404(), okResponse('网关恢复')])
+
+    const { events, result } = await drainStream(
+      gatewayWith(fetch, { sleep: slept.sleep }).stream({ messages: [{ role: 'user', content: '嗨' }] }),
+    )
+
+    expect(requests).toHaveLength(2)
+    expect(slept.delays).toEqual([DEFAULT_RETRY_POLICY.baseDelayMs])
+    expect(kindsOf(events)).toEqual(['model.call.start', 'model.retry', 'model.delta', 'model.call.end'])
+    expect(result.error).toBeUndefined()
+    expect(result.text).toBe('网关恢复')
+    expect(result.attempts).toBe(2)
+  })
+
+  test('网关 HTML 404 连续 3 次 → 打满默认上限后报瞬时摘要错误且不含原始 HTML', async () => {
+    const slept = recorder()
+    const html404 = () =>
+      new Response(
+        '<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>',
+        { status: 404, statusText: 'Not Found', headers: { 'content-type': 'text/html; charset=utf-8' } },
+      )
+    const { fetch, requests } = endpoint([html404(), html404(), html404()])
+
+    const { events, result } = await drainStream(
+      gatewayWith(fetch, { sleep: slept.sleep }).stream({ messages: [{ role: 'user', content: '嗨' }] }),
+    )
+
+    expect(requests).toHaveLength(DEFAULT_RETRY_POLICY.maxAttempts)
+    expect(slept.delays).toEqual([800, 1_600])
+    expect(result.attempts).toBe(3)
+    expect(result.error?.tier).toBe('transient')
+    expect(result.error?.message).toContain('HTTP 404')
+    expect(result.error?.message).toContain('404 Not Found')
+    expect(result.error?.message).not.toMatch(/<!doctype|<html|<head|<body/i)
+    const errEvent = events.find((event) => event.kind === 'model.error')
+    expect(errEvent?.kind).toBe('model.error')
+    if (errEvent?.kind === 'model.error') {
+      expect(errEvent.data).toMatchObject({ tier: 'transient', provider: 'minimax', model: CONFIG.model })
+      expect(errEvent.data.message).not.toMatch(/<!doctype|<html/i)
+    }
+  })
+
+  test('JSON API 404 与 401/403 → 终态不重试', async () => {
+    for (const [status, body] of [
+      [404, { error: { message: 'model not found', code: 'model_not_found' } }],
+      [401, { error: { message: 'invalid api key' } }],
+      [403, { error: { message: 'forbidden' } }],
+    ] as const) {
+      const slept = recorder()
+      const { fetch, requests } = endpoint([
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        }),
+        okResponse('不该走到这里'),
+      ])
+
+      const { events, result } = await drainStream(
+        gatewayWith(fetch, { sleep: slept.sleep }).stream({ messages: [{ role: 'user', content: '嗨' }] }),
+      )
+
+      expect(requests).toHaveLength(1)
+      expect(slept.delays).toEqual([])
+      expect(result.error?.tier).toBe('terminal')
+      expect(result.attempts).toBe(1)
+      expect(kindsOf(events)).toEqual(['model.call.start', 'model.error'])
+    }
+  })
+
   test('上下文超限 → **不重试**（留位：压缩重发归阶段 3）', async () => {
     const slept = recorder()
     const { fetch, requests } = endpoint([

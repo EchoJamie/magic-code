@@ -1345,8 +1345,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
           active.lastAssistantEntry = event.data.entry
         } else if (event.kind === 'error') {
           active.error = event.data.message
-        } else if (event.kind === 'model.error' && event.data.tier !== 'transient') {
-          active.error = event.data.message
+        } else if (event.kind === 'model.error') {
+          const tier = event.data.tier === 'transient' ? '瞬时' : event.data.tier === 'context-limit' ? '超限' : '终态'
+          const target = event.data.provider && event.data.model
+            ? `${event.data.provider}/${event.data.model}`
+            : (event.data.model ?? event.data.provider)
+          const head = target === undefined ? `模型错误（${tier}）` : `模型错误（${tier} · ${target}）`
+          active.error = `${head}：${event.data.message}`
         } else if (event.kind === 'turn.end' && !event.data.continues) {
           const outcome: ScheduleRunFinalOutcome =
             event.data.reason === 'settled'

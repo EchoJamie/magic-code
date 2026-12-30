@@ -582,6 +582,8 @@ function apiError(input: {
   message?: string
   statusCode?: number
   responseBody?: string
+  responseHeaders?: Record<string, string>
+  data?: unknown
   isRetryable?: boolean
   cause?: unknown
 }): APICallError {
@@ -591,6 +593,8 @@ function apiError(input: {
     requestBodyValues: {},
     ...(input.statusCode === undefined ? {} : { statusCode: input.statusCode }),
     ...(input.responseBody === undefined ? {} : { responseBody: input.responseBody }),
+    ...(input.responseHeaders === undefined ? {} : { responseHeaders: input.responseHeaders }),
+    ...(input.data === undefined ? {} : { data: input.data }),
     ...(input.isRetryable === undefined ? {} : { isRetryable: input.isRetryable }),
     ...(input.cause === undefined ? {} : { cause: input.cause }),
   })
@@ -644,6 +648,216 @@ describe('错误分档', () => {
     // 兜底取终态——看不懂就停下问人，不拿退避去撞
     expect(classifyModelError({ weird: true })).toBe('terminal')
     expect(classifyModelError(undefined)).toBe('terminal')
+  })
+
+  test('404 细分：JSON/结构化 API 404 为终态，非 API 网关 HTML 404 为瞬时，400/401/403 始终终态', () => {
+    // 确定性 API / 路由 / 模型 404 → 终态（不盲目重试）
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          message: 'The model does not exist',
+          responseHeaders: { 'content-type': 'application/json; charset=utf-8' },
+          responseBody: '{"error":{"message":"The model does not exist","code":"model_not_found"}}',
+          data: { error: { message: 'The model does not exist', code: 'model_not_found' } },
+        }),
+      ),
+    ).toBe('terminal')
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseHeaders: { 'Content-Type': 'application/problem+json' },
+          responseBody: '{"title":"Not Found"}',
+        }),
+      ),
+    ).toBe('terminal')
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseBody: '{"error":{"message":"route not found"}}',
+        }),
+      ),
+    ).toBe('terminal')
+    // 即使代理错标 text/html，只要响应体是 JSON 对象或已有结构化 data，仍按 API 终态处理
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseHeaders: { 'content-type': 'text/html' },
+          responseBody: '{"error":{"message":"model not found"}}',
+        }),
+      ),
+    ).toBe('terminal')
+    // 纯文本 404（非 text/html 且非 HTML 文档）不盲目重试
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseHeaders: { 'content-type': 'text/plain' },
+          responseBody: '404 page not found',
+        }),
+      ),
+    ).toBe('terminal')
+    expect(classifyModelError(apiError({ statusCode: 404, message: 'Not Found' }))).toBe('terminal')
+
+    // 非 API 网关/CDN/代理 HTML 404 → 瞬时（允许有界退避重试）
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          message: 'Not Found',
+          responseHeaders: { 'content-type': 'text/html; charset=utf-8' },
+          responseBody: '<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>',
+        }),
+      ),
+    ).toBe('transient')
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseHeaders: { 'Content-Type': 'TEXT/HTML' },
+          responseBody: '404 Not Found',
+        }),
+      ),
+    ).toBe('transient')
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseHeaders: { 'content-type': 'application/xhtml+xml' },
+          responseBody: '<html><head><title>404</title></head><body>Not Found</body></html>',
+        }),
+      ),
+    ).toBe('transient')
+    // 无 text/html 头但响应体以 <!doctype html> / <html> / 注释+<!doctype html> 开头
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseHeaders: { 'content-type': 'text/plain' },
+          responseBody: '<html><head><title>404</title></head><body>Not Found</body></html>',
+        }),
+      ),
+    ).toBe('transient')
+    expect(
+      classifyModelError(
+        apiError({
+          statusCode: 404,
+          responseBody: '<!-- nginx -->\n<!doctype html><html lang="en"><body>404</body></html>',
+        }),
+      ),
+    ).toBe('transient')
+
+    // 400 / 401 / 403 即使返回 HTML 错误页也保持终态（不重试鉴权或禁止访问）
+    for (const statusCode of [400, 401, 403]) {
+      expect(
+        classifyModelError(
+          apiError({
+            statusCode,
+            responseHeaders: { 'content-type': 'text/html' },
+            responseBody: `<!DOCTYPE html><html><head><title>${statusCode} Error</title></head><body>Error</body></html>`,
+          }),
+        ),
+      ).toBe('terminal')
+    }
+  })
+
+  test('HTML 错误页摘要：剥离原始标签、提取并解码截断 title、附状态码与原因，且不误伤普通错误', () => {
+    const html404 = apiError({
+      statusCode: 404,
+      message: 'Not Found',
+      responseHeaders: { 'content-type': 'text/html; charset=utf-8' },
+      responseBody: '<!DOCTYPE html><html><head><title>  404 &mdash; Not Found &amp; &#39;Gateway&#39; </title></head><body><h1>404 Not Found</h1><hr><center>nginx</center></body></html>',
+    })
+    const described404 = describeModelError(html404)
+    expect(described404).toContain('HTTP 404')
+    expect(described404).toContain("404 — Not Found & 'Gateway'")
+    expect(described404).toContain('HTML 错误页')
+    expect(described404).not.toMatch(/<!doctype|<html|<head|<body|<title|<h1|<center/i)
+
+    // 缺 <title> 时回退 <h1>；两者都缺时仅报状态码与原因
+    const h1Only = describeModelError(
+      apiError({
+        statusCode: 502,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: '<html><body><h1>502 Bad Gateway</h1><p>upstream error</p></body></html>',
+      }),
+    )
+    expect(h1Only).toContain('HTTP 502')
+    expect(h1Only).toContain('502 Bad Gateway')
+    expect(h1Only).not.toContain('<')
+
+    const noTitleOrH1 = describeModelError(
+      apiError({
+        statusCode: 403,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: '<html><body><p>Access denied by edge proxy</p></body></html>',
+      }),
+    )
+    expect(noTitleOrH1).toContain('HTTP 403')
+    expect(noTitleOrH1).toContain('鉴权')
+    expect(noTitleOrH1).not.toContain('<')
+
+    // 编码后的标签实体不会在解码后重新暴露原始标签；超长 title 被截断
+    const overlongTitle = `404 &lt;script&gt;alert(1)&lt;/script&gt; ${'A'.repeat(240)}`
+    const bounded = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: `<!DOCTYPE html><html><head><title>${overlongTitle}</title></head><body>oops</body></html>`,
+      }),
+    )
+    expect(bounded).not.toMatch(/<script|<\/script|<html|<title/i)
+    expect(bounded).toContain('…')
+    expect(bounded.length).toBeLessThanOrEqual(500)
+
+    // 未闭合的 HTML 标签残片同样会被剥离
+    const unclosedTagTitle = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: '<!DOCTYPE html><html><head><title>404 Not Found <div class="broken</title></head></html>',
+      }),
+    )
+    expect(unclosedTagTitle).toContain('404 Not Found')
+    expect(unclosedTagTitle).not.toMatch(/<div|broken/i)
+
+    // 非 APICallError 内嵌原始 HTML 同样做摘要
+    const plainHtmlError = describeModelError(
+      new Error('upstream failed: <!DOCTYPE html><html><head><title>503 Service Unavailable</title></head><body>busy</body></html>'),
+    )
+    expect(plainHtmlError).toContain('503 Service Unavailable')
+    expect(plainHtmlError).not.toMatch(/<!doctype|<html|<head|<body/i)
+
+    // 含尖括号的普通 JSON API 错误不被误判为 HTML 错误页
+    const jsonWithAngles = describeModelError(
+      apiError({
+        statusCode: 400,
+        message: 'Expected <string> for field <think>',
+        responseHeaders: { 'content-type': 'application/json' },
+        responseBody: '{"error":{"message":"Expected <string> for field <think>"}}',
+        data: { error: { message: 'Expected <string> for field <think>' } },
+      }),
+    )
+    expect(jsonWithAngles).toContain('Expected <string> for field <think>')
+  })
+
+  test('HTML 错误页先脱敏再摘要截断：跨 title 截断边界的密钥与通用令牌绝不泄漏', () => {
+    const secret = 'my-secret-token-crossing-boundary-9876543210'
+    const padding = 'E'.repeat(110)
+    const htmlWithBoundarySecret = apiError({
+      statusCode: 404,
+      responseHeaders: { 'content-type': 'text/html' },
+      responseBody: `<!DOCTYPE html><html><head><title>${padding}${secret} Bearer sk-generic-1234567890abcdef</title></head><body>${secret}</body></html>`,
+    })
+    const message = describeModelError(htmlWithBoundarySecret, secret)
+    expect(message).not.toContain('my-secret-token')
+    expect(message).not.toContain(secret)
+    expect(message).not.toContain('sk-generic-1234567890abcdef')
+    expect(message).toContain('***')
+    expect(message).not.toMatch(/<!doctype|<html|<title/i)
   })
 
   test('错误文本去重——message 已内嵌响应体时不重复拼（真端点实测的废话问题）', () => {

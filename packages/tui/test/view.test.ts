@@ -564,6 +564,22 @@ describe('错误分档（措辞进记录区）', () => {
     expect(rowAt(reduce(createView(), event('model.error', { tier: 'context-limit', message: 'x' })), 0)).toMatchObject({
       text: '模型错误（超限）：x',
     })
+    expect(
+      rowAt(
+        reduce(
+          createView(),
+          event('model.error', {
+            tier: 'transient',
+            provider: 'cantrip',
+            model: 'qwen3-coder-plus',
+            message: 'HTTP 404（404 Not Found）：上游返回了 HTML 错误页',
+          }),
+        ),
+        0,
+      ),
+    ).toMatchObject({
+      text: '模型错误（瞬时 · cantrip/qwen3-coder-plus）：HTTP 404（404 Not Found）：上游返回了 HTML 错误页',
+    })
   })
 
   test('内核自身异常（`error`）——同样进记录区当回执，不占状态行', () => {

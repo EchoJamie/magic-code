@@ -22,6 +22,9 @@ const CLASSIFY_TEXT_LIMIT = 4000
 /** 报给用户的错误消息上限——错误也要能一屏读完。 */
 const MESSAGE_TEXT_LIMIT = 500
 
+/** 从 HTML 错误页提取 `<title>`/`<h1>` 时的明文长度上限。 */
+const HTML_TITLE_LIMIT = 120
+
 // —— 特征表（判档不绑单一措辞：供应商措辞各异，按特征匹配）——
 
 /**
@@ -60,6 +63,222 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = [
 function isTransientStatus(status: number | undefined): boolean {
   if (status === undefined) return false
   return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500
+}
+
+// —— HTML 错误页识别与摘要 ——
+
+function headerValue(
+  headers: Readonly<Record<string, string>> | undefined,
+  name: string,
+): string | undefined {
+  if (headers === undefined) return undefined
+  const direct = headers[name]
+  if (direct !== undefined) return direct
+  const target = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) return value
+  }
+  return undefined
+}
+
+function mediaTypeOf(contentType: string | undefined): string | undefined {
+  if (contentType === undefined) return undefined
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase()
+  return mediaType && mediaType.length > 0 ? mediaType : undefined
+}
+
+function isHtmlContentType(contentType: string | undefined): boolean {
+  const media = mediaTypeOf(contentType)
+  return media === 'text/html' || media === 'application/xhtml+xml'
+}
+
+function isJsonContentType(contentType: string | undefined): boolean {
+  const media = mediaTypeOf(contentType)
+  return media === 'application/json' || (media !== undefined && /^application\/[a-z0-9.+-]+\+json$/.test(media))
+}
+
+function isJsonObjectText(text: string | undefined): boolean {
+  if (text === undefined) return false
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+  } catch {
+    return false
+  }
+}
+
+/** 剥除前导 BOM、空白、XML 声明与 HTML 注释，避免反代页头部注释干扰识别。 */
+function stripHtmlPreamble(text: string): string {
+  let rest = text.replace(/^\uFEFF/, '').trimStart()
+  for (let i = 0; i < 8; i += 1) {
+    if (rest.startsWith('<!--')) {
+      const end = rest.indexOf('-->', 4)
+      if (end < 0) break
+      rest = rest.slice(end + 3).trimStart()
+      continue
+    }
+    if (/^<\?xml\b/i.test(rest)) {
+      const end = rest.indexOf('?>', 5)
+      if (end < 0) break
+      rest = rest.slice(end + 2).trimStart()
+      continue
+    }
+    break
+  }
+  return rest
+}
+
+const HTML_DOC_START = /^(?:<!doctype\s+html\b|<html(?=[\s>/]|$)|<head(?=[\s>])|<body(?=[\s>]))/i
+
+function looksLikeHtmlDocument(text: string | undefined): boolean {
+  if (text === undefined) return false
+  const head = stripHtmlPreamble(text.slice(0, CLASSIFY_TEXT_LIMIT))
+  return HTML_DOC_START.test(head)
+}
+
+/** 检测非 JSON 错误文本中是否包含 HTML 文档（如网关响应体或内嵌 HTML 页）。 */
+function containsHtmlDocument(text: string): boolean {
+  if (looksLikeHtmlDocument(text)) return true
+  if (isJsonObjectText(text)) return false
+  if (/<!doctype\s+html\b/i.test(text)) return true
+  return /<html(?=[\s>])/i.test(text) && /<(?:head|body|title|h1)(?=[\s>])|<\/html>/i.test(text)
+}
+
+/**
+ * 区分确定性 API/模型 404（JSON 或结构化错误 → 终态）与非 API 网关/CDN/代理 HTML 404
+ * （上游路由瞬时抖动或反代兜底页 → 瞬时，走有界退避重试）。
+ */
+function isHtmlGateway404(error: APICallError): boolean {
+  if (error.statusCode !== 404) return false
+  if (error.data !== undefined && error.data !== null) return false
+  const contentType = headerValue(error.responseHeaders, 'content-type')
+  if (isJsonContentType(contentType)) return false
+  if (isJsonObjectText(error.responseBody)) return false
+  if (isHtmlContentType(contentType)) return true
+  const body = error.responseBody !== undefined && error.responseBody.trim().length > 0
+    ? error.responseBody
+    : error.message
+  return containsHtmlDocument(body)
+}
+
+const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  mdash: '—',
+  ndash: '–',
+  hellip: '…',
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z]{2,8}));/g, (match, dec, hex, named) => {
+    if (dec !== undefined) {
+      const code = Number.parseInt(dec, 10)
+      if (Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
+        return String.fromCodePoint(code)
+      }
+      return ' '
+    }
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16)
+      if (Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
+        return String.fromCodePoint(code)
+      }
+      return ' '
+    }
+    const mapped = HTML_NAMED_ENTITIES[String(named).toLowerCase()]
+    return mapped ?? match
+  })
+}
+
+function sanitizeHtmlFragment(fragment: string, maxLength: number): string | undefined {
+  // 先剥标签/脚本样式/注释，再解码实体，再剥解码后可能浮现的标签形态，确保永不残留原始 HTML 标签。
+  const withoutTags = fragment
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
+  const decoded = decodeHtmlEntities(withoutTags)
+    .replace(/<\/?[a-z!][^>]*>/gi, ' ')
+    .replace(/<\/?[a-z!][^>]*$/gi, ' ')
+  const normalized = decoded.replace(/\s+/g, ' ').trim()
+  if (normalized.length === 0) return undefined
+  if (normalized.length <= maxLength) return normalized
+  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`
+}
+
+function extractHtmlTitle(html: string): string | undefined {
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  if (titleMatch !== null) {
+    const title = sanitizeHtmlFragment(titleMatch[1] ?? '', HTML_TITLE_LIMIT)
+    if (title !== undefined) return title
+  }
+  const h1Match = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html)
+  if (h1Match !== null) {
+    const heading = sanitizeHtmlFragment(h1Match[1] ?? '', HTML_TITLE_LIMIT)
+    if (heading !== undefined) return heading
+  }
+  return undefined
+}
+
+function htmlErrorReason(statusCode: number | undefined): string {
+  if (statusCode === 404) {
+    return '上游返回了 HTML 错误页而非 API 响应，可能是网关/代理临时异常或接口路径有误'
+  }
+  if (statusCode === 401 || statusCode === 403) {
+    return '上游返回了 HTML 错误页而非 API 响应，请检查鉴权配置、网络代理或访问限制'
+  }
+  if (statusCode !== undefined && statusCode >= 500) {
+    return '上游网关/代理返回了 HTML 错误页，请稍后重试或检查服务状态'
+  }
+  return '上游返回了 HTML 错误页而非 API 响应，请检查网关/代理状态或端点配置'
+}
+
+function summarizeHtmlError(html: string, statusCode: number | undefined): string {
+  const title = extractHtmlTitle(html)
+  const reason = htmlErrorReason(statusCode)
+  if (statusCode !== undefined) {
+    const head = title === undefined ? `HTTP ${statusCode}` : `HTTP ${statusCode}（${title}）`
+    return `${head}：${reason}`
+  }
+  if (title !== undefined) {
+    return `HTML 错误页（${title}）：${reason}`
+  }
+  return reason
+}
+
+function htmlSourceOf(
+  error: unknown,
+  redactedText: string,
+  secret?: string | undefined,
+): { readonly html: string; readonly statusCode: number | undefined } | undefined {
+  if (APICallError.isInstance(error)) {
+    if (error.data !== undefined && error.data !== null) return undefined
+    const contentType = headerValue(error.responseHeaders, 'content-type')
+    if (isJsonContentType(contentType)) return undefined
+    if (isJsonObjectText(error.responseBody)) return undefined
+    const redactedBody = error.responseBody === undefined ? '' : redactSecrets(error.responseBody, secret)
+    const redactedMessage = redactSecrets(error.message, secret)
+    if (isHtmlContentType(contentType) || looksLikeHtmlDocument(redactedBody) || containsHtmlDocument(redactedBody)) {
+      return { html: redactedBody.length > 0 ? redactedBody : redactedMessage, statusCode: error.statusCode }
+    }
+    if (looksLikeHtmlDocument(redactedMessage) || containsHtmlDocument(redactedMessage)) {
+      return { html: redactedMessage, statusCode: error.statusCode }
+    }
+    if (containsHtmlDocument(redactedText)) {
+      return { html: redactedText, statusCode: error.statusCode }
+    }
+    return undefined
+  }
+
+  if (containsHtmlDocument(redactedText)) {
+    return { html: redactedText, statusCode: undefined }
+  }
+  return undefined
 }
 
 // —— 判档 ——
@@ -133,7 +352,7 @@ export function classifyModelError(error: unknown): ModelErrorTier {
   if (matchesAny(CONTEXT_LIMIT_PATTERNS, text)) return 'context-limit'
 
   if (APICallError.isInstance(error)) {
-    if (isTransientStatus(error.statusCode)) return 'transient'
+    if (isTransientStatus(error.statusCode) || isHtmlGateway404(error)) return 'transient'
     // 无状态码＝请求未落地（网络层）——SDK 的 isRetryable 对此为真
     if (error.statusCode === undefined && error.isRetryable) return 'transient'
     return 'terminal'
@@ -197,11 +416,19 @@ export function redactSecrets(text: string, secret?: string | undefined): string
   return out
 }
 
-/** 归一后的错误消息——已脱敏、已限长，可直接进事件 / 记录 / 屏幕。 */
+/** 归一后的错误消息——已脱敏、已摘要 HTML 错误页、已限长，可直接进事件 / 记录 / 屏幕。 */
 export function describeModelError(error: unknown, secret?: string | undefined): string {
-  // **先脱敏再截断**：先按上限切片会让恰好跨上限的凭据残片漏过匹配
+  // **先脱敏再摘要/截断**：先切片或先提取会让恰好跨边界的凭据残片漏过匹配
   // （完整串匹配不到、通用令牌特征也够不上剩余长度），前缀就原样进了记录 / 事件。
-  const raw = redactSecrets(errorTextOf(error, Number.MAX_SAFE_INTEGER), secret).trim().slice(0, MESSAGE_TEXT_LIMIT)
+  const redacted = redactSecrets(errorTextOf(error, Number.MAX_SAFE_INTEGER), secret).trim()
+  const htmlSource = htmlSourceOf(error, redacted, secret)
+  if (htmlSource !== undefined) {
+    const summary = redactSecrets(summarizeHtmlError(htmlSource.html, htmlSource.statusCode), secret)
+      .trim()
+      .slice(0, MESSAGE_TEXT_LIMIT)
+    return summary.length > 0 ? summary : '模型调用失败（未提供错误详情）'
+  }
+  const raw = redacted.slice(0, MESSAGE_TEXT_LIMIT)
   const message = raw.length > 0 ? raw : '模型调用失败（未提供错误详情）'
   return message
 }
