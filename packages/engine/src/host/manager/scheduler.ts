@@ -696,7 +696,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     const at = now()
     const sessionId = crypto.randomUUID()
     const runId = crypto.randomUUID()
-    store.createSession(sessionId, at)
+    store.createSession(sessionId, at, 'schedule')
     store.anchorSessionWorkspace(sessionId, [schedule.workspace])
     store.setSessionTitle(sessionId, schedule.title, at)
     const run = store.schedules.recordRunStart({
@@ -764,7 +764,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     const sessionId = crypto.randomUUID()
     const runId = crypto.randomUUID()
     const reason = '单次定时任务已超过 15 分钟宽限期，未自动补跑'
-    store.createSession(sessionId, at)
+    store.createSession(sessionId, at, 'schedule')
     store.anchorSessionWorkspace(sessionId, [schedule.workspace])
     store.setSessionTitle(sessionId, schedule.title, at)
     const { run, schedule: updated } = store.schedules.recordTerminalRun({

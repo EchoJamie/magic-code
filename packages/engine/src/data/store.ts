@@ -50,6 +50,7 @@ import type {
   ResumeCandidate,
   ResumeResolution,
   SessionId,
+  SessionKind,
   SessionSummary,
   SessionQuery,
   StepId,
@@ -101,6 +102,17 @@ export const DEFAULT_BUSY_TIMEOUT_MS = 5_000
  * 顺带把内存也钉在常数上（恢复 / 审计要读长会话）。
  */
 const READ_CHUNK = 512
+
+/** 不得隐式创建会话行的事件种类：错误、切模、本地指令与启停态只落入已存在会话。 */
+const NON_CREATING_EVENT_KINDS: ReadonlySet<EventKind> = new Set([
+  'error',
+  'model.switched',
+  'input.local',
+  'agent.start',
+  'agent.state',
+  'agent.end',
+  'model.error',
+])
 
 /** `sessions` 的一行（`title` / `workspace` 可空——没写过就没有）。 */
 type SessionRow = {
@@ -221,7 +233,9 @@ export type RecordsStore = {
    * 待执行者 `assembled` 报出实际根后由 `anchorSessionWorkspace` **一次性锚定**。
    * 已存在（同 id）无事（幂等）。
    */
-    createSession(session: SessionId, at: number): void
+  createSession(session: SessionId, at: number, kind?: SessionKind): void
+  /** 读取会话持久类型；不存在返回 `undefined`。 */
+  sessionKind(session: SessionId): SessionKind | undefined
   /** 工作区锚定——只填 NULL（一次性；锚定随建立定死的语义保持），已锚定的调用无事。 */
   anchorSessionWorkspace(session: SessionId, workspace: readonly string[]): void
   serviceFor(session: SessionId): RecordsService
@@ -429,8 +443,11 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const worktrees = createWorktreeStore(db)
 
   // —— 引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
-  const createSessionRow = db.query<never, [string, number]>(
-    `INSERT INTO ${SESSIONS_TABLE} (id, at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`,
+  const createSessionRow = db.query<never, [string, number, SessionKind]>(
+    `INSERT INTO ${SESSIONS_TABLE} (id, at, kind) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+  )
+  const selectSessionKind = db.query<{ kind: SessionKind }, [string]>(
+    `SELECT kind FROM ${SESSIONS_TABLE} WHERE id = ?`,
   )
   const anchorWorkspace = db.query<never, [string, string]>(
     `UPDATE ${SESSIONS_TABLE} SET ${SESSION_WORKSPACE_COLUMN} = ? WHERE id = ? AND ${SESSION_WORKSPACE_COLUMN} IS NULL`,
@@ -532,10 +549,10 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     `SELECT s.${SESSION_WORKSPACE_COLUMN} AS workspace,
             COALESCE((SELECT MAX(e.at) FROM ${ENTRIES_TABLE} e WHERE e.session=s.id), s.at) AS at
        FROM ${SESSIONS_TABLE} s
-      WHERE s.${SESSION_WORKSPACE_COLUMN} IS NOT NULL
+      WHERE s.${SESSION_WORKSPACE_COLUMN} IS NOT NULL AND s.kind = 'user'
       ORDER BY at DESC`,
   )
-  const selectLatest = db.query<{ id: string }, []>(`${sessionSelect('WHERE COALESCE(root.archived, s.archived)=0')} LIMIT 1`)
+  const selectLatest = db.query<{ id: string }, []>(`${sessionSelect("WHERE COALESCE(root.archived, s.archived)=0 AND s.kind='user'")} LIMIT 1`)
   const selectArchiveRoot = db.query<{ id: string; archived: number }, [string]>(`
     SELECT COALESCE(root.id, s.id) AS id, COALESCE(root.archived, s.archived) AS archived
     FROM ${SESSIONS_TABLE} s
@@ -564,6 +581,11 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     insertEntry.run(entryParamsOf(id, session, entry))
   })
   const writeEvent = db.transaction((event: KernelEvent): void => {
+    if (NON_CREATING_EVENT_KINDS.has(event.kind)) {
+      if (selectSessionExists.get(event.session) === null) return
+      insertEvent.run(eventParamsOf(event))
+      return
+    }
     ensureSession.run(event.session, event.at, workspaceColumn)
     insertEvent.run(eventParamsOf(event))
   })
@@ -766,7 +788,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
 
   /** 会话列表——写入过的会话各现一次，最近在前（同刻按 id 定序，结果稳定）。 */
   async function listSessions(query: SessionQuery = {}): Promise<readonly SessionSummary[]> {
-    if (query.ids?.length === 0) return []
+    if (query.ids?.length === 0 || query.kinds?.length === 0) return []
     const clauses: string[] = []
     const params: NamedParams = {}
     if (query.archived !== undefined) {
@@ -781,6 +803,13 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
       clauses.push(`s.id IN (${query.ids.map((id, index) => {
         const key = `$id${index}`
         params[key] = id
+        return key
+      }).join(',')})`)
+    }
+    if (query.kinds !== undefined) {
+      clauses.push(`s.kind IN (${query.kinds.map((kind, index) => {
+        const key = `$kind${index}`
+        params[key] = kind
         return key
       }).join(',')})`)
     }
@@ -902,22 +931,20 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     upsertTitle.run(session, at, title)
   }
 
-  // 会话模型落账：有行即就地更新，没行即建行（同改名那支的 upsert 姿势）。
-  const upsertModel = db.query<never, [string, number, string, string | null, ModelChoice | null]>(
-    `INSERT INTO ${SESSIONS_TABLE} (id, at, model, model_provider, model_choice) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET model=excluded.model, model_provider=excluded.model_provider, model_choice=excluded.model_choice`,
+  // 会话模型与计划只更新已存在会话行，绝不为未建会话隐式 UPSERT 空壳。
+  const updateModel = db.query<never, [string, string | null, ModelChoice | null, string]>(
+    `UPDATE ${SESSIONS_TABLE} SET model = ?, model_provider = ?, model_choice = ? WHERE id = ?`,
   )
   function setSessionModel(session: SessionId, model: string, provider: string | undefined, choice?: ModelChoice): void {
     assertSessionId(session)
-    upsertModel.run(session, Date.now(), model, provider ?? null, choice ?? null)
+    updateModel.run(model, provider ?? null, choice ?? null, session)
   }
 
   const selectSessionPlan = db.query<{ plan: string | null }, [string]>(
     `SELECT plan FROM ${SESSIONS_TABLE} WHERE id = ?`,
   )
-  const upsertPlan = db.query<never, [string, number, string | null, string | null]>(
-    `INSERT INTO ${SESSIONS_TABLE} (id, at, workspace, plan) VALUES (?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET plan=excluded.plan`,
+  const updatePlan = db.query<never, [string | null, string]>(
+    `UPDATE ${SESSIONS_TABLE} SET plan = ? WHERE id = ?`,
   )
   function readPlan(session: SessionId): PlanSnapshot {
     assertSessionId(session)
@@ -928,7 +955,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   function writePlan(session: SessionId, snapshot: PlanSnapshot): void {
     assertSessionId(session)
     const encoded = snapshot.entry === null && snapshot.plan === null ? null : JSON.stringify(snapshot)
-    upsertPlan.run(session, Date.now(), workspaceColumn, encoded)
+    updatePlan.run(encoded, session)
   }
 
   /**
@@ -1025,8 +1052,9 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     appendEvent: (event) => appendEvent(event.session, event),
     recoveryScan: runRecoveryScan,
 
-    createSession: (session, at) => { createSessionRow.run(session, at) },
-    anchorSessionWorkspace: (session, workspace) => { anchorWorkspace.run(JSON.stringify(workspace), session) },
+    createSession: (session, at, kind = 'user') => { assertSessionId(session); createSessionRow.run(session, at, kind) },
+    sessionKind: (session) => { assertSessionId(session); return selectSessionKind.get(session)?.kind },
+    anchorSessionWorkspace: (session, workspace) => { assertSessionId(session); anchorWorkspace.run(JSON.stringify(workspace), session) },
 
     forWorkspace: workspace => view(workspace),
     close(): void {

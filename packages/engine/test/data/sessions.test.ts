@@ -292,4 +292,118 @@ describe('listRecentWorkspaces（最近使用工作区去重与排序）', () =>
       removeDataDir(dir)
     }
   })
+
+  test('listRecentWorkspaces 与 latestSession 仅统计 user 会话，排除 worker 与未晋升 schedule', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ['/work/user'] })
+      store.serviceFor('s-user').appendEntry(userEntry('用户主会话', T0 + 1000))
+
+      const workerStore = store.forWorkspace(['/work/worker-only'])
+      workerStore.createSession('s-worker', T0 + 5000, 'worker')
+      workerStore.anchorSessionWorkspace('s-worker', ['/work/worker-only'])
+
+      const schedStore = store.forWorkspace(['/work/schedule-only'])
+      schedStore.createSession('s-sched', T0 + 9000, 'schedule')
+      schedStore.anchorSessionWorkspace('s-sched', ['/work/schedule-only'])
+
+      expect(store.latestSession()).toBe('s-user')
+      expect(store.listRecentWorkspaces()).toEqual([
+        { path: '/work/user', lastUsedAt: T0 + 1000, sessionCount: 1 },
+      ])
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+})
+
+describe('显式会话存在性（禁止状态/错误写面隐式 UPSERT 零消息幽灵会话）', () => {
+  test('对不存在会话调用 setSessionModel / anchorSessionWorkspace / writePlan / 非建行事件不造会话也不留孤儿事件', async () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      const ghost = 's-never-opened'
+      const svc = store.serviceFor(ghost)
+
+      store.setSessionModel(ghost, 'model-x', 'prov-x', 'spell')
+      store.anchorSessionWorkspace(ghost, ROOTS)
+      store.writePlan(ghost, { entry: 1, plan: { goal: 'g', steps: [], notes: '' } })
+      svc.appendEvent({ id: svc.nextId(), session: ghost, turn: null, at: T0 + 1, kind: 'error', data: { message: 'boom' } })
+      svc.appendEvent({
+        id: svc.nextId(),
+        session: ghost,
+        turn: null,
+        at: T0 + 2,
+        kind: 'model.switched',
+        data: { ok: true, choice: 'cantrip', provider: 'prov-x', model: 'model-x', protocol: 'responses', endpoint: 'https://x.invalid' },
+      })
+      svc.appendEvent({ id: svc.nextId(), session: ghost, turn: null, at: T0 + 3, kind: 'input.local', data: { text: '/help', refs: [], ref: 'r1' } })
+      svc.appendEvent({ id: svc.nextId(), session: ghost, turn: null, at: T0 + 4, kind: 'agent.start', data: {} })
+      svc.appendEvent({ id: svc.nextId(), session: ghost, turn: null, at: T0 + 5, kind: 'agent.state', data: { state: 'waiting' } })
+      svc.appendEvent({ id: svc.nextId(), session: ghost, turn: null, at: T0 + 6, kind: 'agent.end', data: {} })
+      svc.appendEvent({
+        id: svc.nextId(),
+        session: ghost,
+        turn: 1,
+        at: T0 + 7,
+        kind: 'model.error',
+        data: { tier: 'terminal', message: 'bad key' },
+      })
+
+      expect(store.hasSession(ghost)).toBe(false)
+      expect(await store.listSessions()).toEqual([])
+      expect(await Array.fromAsync(store.readEvents(ghost))).toEqual([])
+      expect(store.readPlan(ghost)).toEqual({ entry: null, plan: null })
+
+      // 一旦显式建会话，后续状态写入与错误事件均正常持久化。
+      store.createSession(ghost, T0 + 10)
+      store.anchorSessionWorkspace(ghost, ROOTS)
+      store.setSessionModel(ghost, 'model-x', 'prov-x', 'spell')
+      store.writePlan(ghost, { entry: 2, plan: { goal: '已建会话计划', steps: [], notes: '' } })
+      svc.appendEvent({ id: svc.nextId(), session: ghost, turn: null, at: T0 + 11, kind: 'error', data: { message: 'real-error' } })
+
+      expect(store.hasSession(ghost)).toBe(true)
+      expect(store.readSessionSummary(ghost)).toMatchObject({
+        id: ghost,
+        workspace: ROOTS,
+        model: 'model-x',
+        modelProvider: 'prov-x',
+        modelChoice: 'spell',
+      })
+      expect(store.readPlan(ghost).plan?.goal).toBe('已建会话计划')
+      expect((await Array.fromAsync(store.readEvents(ghost))).map(e => e.kind)).toEqual(['error'])
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('schedule 运行建行标记 kind=schedule，promoteSessionRun 原子翻转为 kind=user', async () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.schedules.create({
+        id: 'sch-1',
+        title: '巡检',
+        workspace: '/work/alpha',
+        prompt: '检查',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('s-sch', T0 + 1, 'schedule')
+      store.schedules.recordRunStart({ id: 'run-1', scheduleId: 'sch-1', sessionId: 's-sch', scheduledFor: T0, startedAt: T0 + 1 })
+      expect(store.sessionKind('s-sch')).toBe('schedule')
+      expect((await store.listSessions({ kinds: ['user'] })).map(s => s.id)).toEqual([])
+
+      const promoted = store.schedules.promoteSessionRun('s-sch', T0 + 10)
+      expect(promoted.promoted).toBe(true)
+      expect(store.sessionKind('s-sch')).toBe('user')
+      expect((await store.listSessions({ kinds: ['user'] })).map(s => s.id)).toEqual(['s-sch'])
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
 })

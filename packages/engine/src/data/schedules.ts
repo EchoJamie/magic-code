@@ -17,6 +17,7 @@ import type {
   ScheduleStatus,
   ScheduleTrigger,
   SessionId,
+  SessionKind,
 } from '@magic/protocol'
 import {
   ATTENTION_DELIVERIES_TABLE,
@@ -425,6 +426,9 @@ export function createScheduleStore(db: Database): ScheduleStore {
     `UPDATE ${SCHEDULE_RUNS_TABLE} SET inbox_status = 'promoted', promoted_at = ?
       WHERE id = ? AND inbox_status != 'promoted'`,
   )
+  const setSessionKindStmt = db.query<never, [SessionKind, string]>(
+    `UPDATE ${SESSIONS_TABLE} SET kind = ? WHERE id = ?`,
+  )
   const selectUnpromotedSessions = db.query<{ session_id: string }, []>(
     `SELECT session_id FROM ${SCHEDULE_RUNS_TABLE} WHERE inbox_status != 'promoted' ORDER BY started_at DESC, id ASC`,
   )
@@ -545,22 +549,29 @@ export function createScheduleStore(db: Database): ScheduleStore {
     },
 
     recordRunStart(input) {
-      insertRun.run({
-        $id: input.id,
-        $scheduleId: input.scheduleId,
-        $sessionId: input.sessionId,
-        $scheduledFor: input.scheduledFor,
-        $startedAt: input.startedAt,
-        $endedAt: null,
-        $outcome: 'running',
-        $summary: null,
-        $error: null,
-        $inboxStatus: input.inboxStatus ?? 'unread',
-      })
-      return runOfRow(selectRunById.get(input.id)!)
+      const inboxStatus = input.inboxStatus ?? 'unread'
+      return db.transaction(() => {
+        insertRun.run({
+          $id: input.id,
+          $scheduleId: input.scheduleId,
+          $sessionId: input.sessionId,
+          $scheduledFor: input.scheduledFor,
+          $startedAt: input.startedAt,
+          $endedAt: null,
+          $outcome: 'running',
+          $summary: null,
+          $error: null,
+          $inboxStatus: inboxStatus,
+        })
+        if (inboxStatus !== 'promoted') {
+          setSessionKindStmt.run('schedule', input.sessionId)
+        }
+        return runOfRow(selectRunById.get(input.id)!)
+      }).immediate()
     },
 
     recordTerminalRun(input) {
+      const inboxStatus = input.inboxStatus ?? 'unread'
       return db.transaction(() => {
         insertRun.run({
           $id: input.id,
@@ -572,8 +583,11 @@ export function createScheduleStore(db: Database): ScheduleStore {
           $outcome: input.outcome,
           $summary: input.summary ?? null,
           $error: input.error ?? null,
-          $inboxStatus: input.inboxStatus ?? 'unread',
+          $inboxStatus: inboxStatus,
         })
+        if (inboxStatus !== 'promoted') {
+          setSessionKindStmt.run('schedule', input.sessionId)
+        }
         const scheduleRow = selectById.get(input.scheduleId)
         let updatedSchedule: ScheduleRecord | undefined
         if (scheduleRow !== null) {
@@ -703,6 +717,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
           return { promoted: false, run: runOfRow(existing) }
         }
         promoteRunStmt.run(now, existing.id)
+        setSessionKindStmt.run('user', sessionId)
         return { promoted: true, run: runOfRow(selectRunById.get(existing.id)!) }
       }).immediate()
     },

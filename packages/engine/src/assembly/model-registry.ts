@@ -45,8 +45,6 @@ export type ModelDomainDeps = {
   readonly chain: () => AgentSession | undefined
   readonly recordsStore: RecordsStore
   readonly collaborationChanged?: (() => void) | undefined
-  readonly ensureSession: () => Promise<void>
-  readonly requireActiveStamper: () => EventStamper
 
   readonly modelGateway?: ((stamper: EventStamper) => ModelGateway) | undefined
   readonly startup?: SessionId | undefined
@@ -104,7 +102,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     onError: message => {
       if (deps.readonlyWake === true) return
       const session = deps.chain()
-      if (session !== undefined) sink.emit(session.stamper.stamp('error', { message }))
+      sink.emit(session !== undefined ? session.stamper.stamp('error', { message }) : sessionlessStamp(now(), 'error', { message }))
     },
     onChange: () => {
       const session = deps.chain()
@@ -258,19 +256,9 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     commitModel((modelsOf() === undefined ? undefined : selectModel({ providers: modelSource.providers, modelInfoOf: modelSource.knownModel }, selection)) ?? { ok: false, reason: NO_REGISTRY })
 
   const listModels = async (note?: string, saved?: boolean): Promise<void> => {
-    if (deps.chain() === undefined) {
-      sink.emit(sessionlessStamp(deps.now(), 'model.catalog', {
-        ...catalogOf(modelsOf()),
-        stamp: modelSource.stamp,
-        ...(note === undefined ? {} : { note }),
-        ...(saved === undefined ? {} : { saved }),
-      }))
-      return
-    }
-    await deps.ensureSession()
-    const catalog = catalogOf(modelsOf())
-    sink.emit(transientStamp(deps.chain()?.session ?? '', deps.now(), 'model.catalog', {
-      ...catalog,
+    const session = deps.chain()?.session ?? ''
+    sink.emit(transientStamp(session, deps.now(), 'model.catalog', {
+      ...catalogOf(modelsOf()),
       stamp: modelSource.stamp,
       ...(note === undefined ? {} : { note }),
       ...(saved === undefined ? {} : { saved }),
@@ -297,16 +285,8 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const providerCatalogOf = (note?: string): EventDataOf['provider.catalog'] => providerCatalog(catalogReader(modelsOf()), note)
 
   const listProviders = async (note?: string, saved?: boolean): Promise<void> => {
-    if (deps.chain() === undefined) {
-      sink.emit(sessionlessStamp(deps.now(), 'provider.catalog', {
-        ...providerCatalogOf(note),
-        stamp: modelSource.stamp,
-        ...(saved === undefined ? {} : { saved }),
-      }))
-      return
-    }
-    await deps.ensureSession()
-    sink.emit(transientStamp(deps.chain()?.session ?? '', deps.now(), 'provider.catalog', {
+    const session = deps.chain()?.session ?? ''
+    sink.emit(transientStamp(session, deps.now(), 'provider.catalog', {
       ...providerCatalogOf(note),
       stamp: modelSource.stamp,
       ...(saved === undefined ? {} : { saved }),
@@ -340,21 +320,10 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   }
 
   const listWeb = async (): Promise<void> => {
-    if (deps.chain() === undefined) {
-      const config = loadConfig({ path: loaded.path, magic }).config
-      sink.emit(sessionlessStamp(deps.now(), 'web.state', {
-        ...(config.web === undefined ? {} : { provider: config.web.provider }),
-        ...(config.models?.cantrip === undefined ? {} : { cantrip: config.models.cantrip }),
-        note: '读的是已保存的配置；浏览不发起网页或模型调用',
-      }))
-      return
-    }
-    await deps.ensureSession()
     emitWebState('读的是已保存的配置；浏览不发起网页或模型调用')
   }
 
   const configureWebCommand = async (provider: string | null): Promise<void> => {
-    await deps.ensureSession()
     const { note, saved } = await modelSource.save({ type: 'web.configure', provider })
     emitWebState(note, saved)
   }

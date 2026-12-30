@@ -556,7 +556,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     loadConfig: async () => loadConfig({ magic: options.magic }).config,
     newSession: async ({ originSession, at }) => {
       const id = crypto.randomUUID()
-      store.createSession(id, at)
+      store.createSession(id, at, 'worker')
       const originMeta = (await store.listSessions({ ids: [originSession] }))[0]
       if (originMeta !== undefined && originMeta.workspace !== undefined && originMeta.workspace.length > 0) {
         store.anchorSessionWorkspace(id, originMeta.workspace)

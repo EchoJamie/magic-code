@@ -74,17 +74,18 @@ export async function readMemorySource(store: RecordsStore, command: Omit<Memory
 }
 
 export async function readReferenceSessions(store: RecordsStore, command: SessionReferenceList): Promise<EventDataOf['session.references']> {
-  const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
-  const catalog = (await readSessionCatalog(store, undefined, {})).filter(session => !hiddenScheduleSessions.has(session.id))
+  const catalog = await readSessionCatalog(store, undefined, { kinds: ['user', 'worker'] })
   const needle = command.query.trim().toLocaleLowerCase()
-  const matches = catalog.map(session => {
+  const matches = catalog.flatMap(session => {
     const collab = store.collaboration.collabForSession(session.id)
+    // 历史孤儿 worker（未登记在 collab_members）不进入 @ 引用目录，仅保留已登记协作成员与用户主会话。
+    if (collab === undefined && store.sessionKind(session.id) === 'worker') return []
     const member = collab === undefined || session.id === collab.collabId ? undefined : {
       name: collab.self.name,
       originSession: collab.collabId,
       originTitle: catalog.find(one => one.id === collab.collabId)?.title ?? '未命名工作',
     }
-    return { ...session, ...(member === undefined ? {} : { member }) }
+    return [{ ...session, ...(member === undefined ? {} : { member }) }]
   }).filter(session => needle === '' || [session.title ?? '', ...(session.workspace ?? []), session.member?.name ?? '', session.member?.originTitle ?? ''].some(value => value.toLocaleLowerCase().includes(needle)))
   const offset = command.offset ?? 0
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('会话目录分页位置无效')
