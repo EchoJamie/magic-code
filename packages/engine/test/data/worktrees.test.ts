@@ -22,6 +22,7 @@ function seedV5Database(dir: string): void {
       ALTER TABLE sessions DROP COLUMN model_choice;
       ALTER TABLE sessions DROP COLUMN kind;
       ALTER TABLE inputs DROP COLUMN failed_at;
+      ALTER TABLE schedule_runs DROP COLUMN final_entry_id;
       UPDATE records_meta SET value = '5' WHERE key = 'schema_version';
     `)
   } finally {

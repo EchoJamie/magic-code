@@ -77,6 +77,7 @@ export type RecordTerminalRunInput = {
   readonly outcome: ScheduleRunFinalOutcome
   readonly summary?: string | null
   readonly error?: string | null
+  readonly finalEntryId?: number | null
   readonly nextStatus?: ScheduleStatus
   readonly nextRunAt?: number | null
   readonly inboxStatus?: ScheduleInboxStatus
@@ -90,6 +91,7 @@ export type FinishRunInput = {
   readonly endedAt: number
   readonly summary?: string | null
   readonly error?: string | null
+  readonly finalEntryId?: number | null
   /** 缺省保留原 `nextRunAt`；传入 `null` 可清空（如单次完成或暂停）。 */
   readonly nextRunAt?: number | null
   /** 缺省保留原状态（除非触发连续失败熔断转为 `faulted`）。 */
@@ -183,6 +185,7 @@ type ScheduleRunRow = {
   readonly error: string | null
   readonly inbox_status: string
   readonly promoted_at: number | null
+  readonly final_entry_id: number | null
 }
 
 function scheduleOfRow(row: ScheduleRow): ScheduleRecord {
@@ -216,6 +219,7 @@ function runOfRow(row: ScheduleRunRow): ScheduleRunRecord {
     error: row.error,
     inboxStatus: row.inbox_status as ScheduleInboxStatus,
     promotedAt: row.promoted_at,
+    ...(row.final_entry_id === null ? {} : { finalEntryId: row.final_entry_id }),
   }
 }
 
@@ -223,7 +227,7 @@ const SCHEDULE_COLUMNS =
   'id, title, workspace, prompt, trigger_json, status, consecutive_failures, next_run_at, last_run_at, last_run_outcome, last_run_summary, created_at, updated_at'
 
 const RUN_COLUMNS =
-  'id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at'
+  'id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at, final_entry_id'
 
 function computePostRunScheduleState(
   scheduleRow: ScheduleRow,
@@ -397,14 +401,15 @@ export function createScheduleStore(db: Database): ScheduleStore {
     $summary: string | null
     $error: string | null
     $inboxStatus: string
+    $finalEntryId: number | null
   }>(
     `INSERT INTO ${SCHEDULE_RUNS_TABLE}
-       (id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at)
-     VALUES ($id, $scheduleId, $sessionId, $scheduledFor, $startedAt, $endedAt, $outcome, $summary, $error, $inboxStatus, NULL)`,
+       (id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at, final_entry_id)
+     VALUES ($id, $scheduleId, $sessionId, $scheduledFor, $startedAt, $endedAt, $outcome, $summary, $error, $inboxStatus, NULL, $finalEntryId)`,
   )
-  const finishRunStmt = db.query<never, [string, number, string | null, string | null, string]>(
+  const finishRunStmt = db.query<never, [string, number, string | null, string | null, number | null, string]>(
     `UPDATE ${SCHEDULE_RUNS_TABLE}
-        SET outcome = ?, ended_at = ?, summary = ?, error = ?
+        SET outcome = ?, ended_at = ?, summary = ?, error = ?, final_entry_id = ?
       WHERE id = ? AND outcome = 'running'`,
   )
   const selectRunById = db.query<ScheduleRunRow, [string]>(
@@ -562,6 +567,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
           $summary: null,
           $error: null,
           $inboxStatus: inboxStatus,
+          $finalEntryId: null,
         })
         if (inboxStatus !== 'promoted') {
           setSessionKindStmt.run('schedule', input.sessionId)
@@ -584,6 +590,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
           $summary: input.summary ?? null,
           $error: input.error ?? null,
           $inboxStatus: inboxStatus,
+          $finalEntryId: input.finalEntryId ?? null,
         })
         if (inboxStatus !== 'promoted') {
           setSessionKindStmt.run('schedule', input.sessionId)
@@ -626,7 +633,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
 
         const summary = input.summary ?? null
         const error = input.error ?? null
-        finishRunStmt.run(input.outcome, input.endedAt, summary, error, input.runId)
+        finishRunStmt.run(input.outcome, input.endedAt, summary, error, input.finalEntryId ?? null, input.runId)
 
         const scheduleRow = selectById.get(existingRun.schedule_id)
         let updatedSchedule: ScheduleRecord | undefined
@@ -731,7 +738,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
         const running = selectRunningRuns.all()
         const recovered: ScheduleRunRecord[] = []
         for (const row of running) {
-          finishRunStmt.run('interrupted', now, row.summary, reason, row.id)
+          finishRunStmt.run('interrupted', now, row.summary, reason, row.final_entry_id, row.id)
           const scheduleRow = selectById.get(row.schedule_id)
           if (scheduleRow !== null) {
             updateScheduleAfterRunStmt.run({

@@ -100,6 +100,16 @@ def observe(client):
                         reply['runs'] = [r for r in options.get('reports', []) if r['inboxStatus'] == command.get('inboxStatus')]
                     elif command['type'] == 'schedule.list':
                         reply['schedules'] = options.get('schedules', [])
+                elif message['t'] == 'companion.report':
+                    run = next((r for r in options.get('reports', []) if r['id'] == message['runId']), None)
+                    if run is not None:
+                        reply['report'] = run
+                        if message['runId'] in options.get('reportBlocks', {}):
+                            reply['reportBlocks'] = options['reportBlocks'][message['runId']]
+                        else:
+                            entries = options.get('history', {}).get(run['sessionId'], [])
+                            assistant = next((e for e in reversed(entries) if e.get('kind') == 'assistant'), None)
+                            reply['reportBlocks'] = assistant['blocks'] if assistant is not None else []
                 elif message['t'] == 'companion.workspace.list':
                     reply['workspaces'] = options.get('workspaces', [])
                 elif message['t'] == 'companion.history':

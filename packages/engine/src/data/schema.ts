@@ -328,17 +328,18 @@ CREATE INDEX IF NOT EXISTS schedules_by_status_next_run ON ${SCHEDULES_TABLE} (s
 CREATE INDEX IF NOT EXISTS schedules_by_workspace_status ON ${SCHEDULES_TABLE} (workspace, status);
 
 CREATE TABLE IF NOT EXISTS ${SCHEDULE_RUNS_TABLE} (
-  id            TEXT    PRIMARY KEY,
-  schedule_id   TEXT    NOT NULL,
-  session_id    TEXT    NOT NULL UNIQUE,
-  scheduled_for INTEGER NOT NULL,
-  started_at    INTEGER NOT NULL,
-  ended_at      INTEGER,
-  outcome       TEXT    NOT NULL CHECK (outcome IN ('running', 'succeeded', 'failed', 'interrupted')),
-  summary       TEXT,
-  error         TEXT,
-  inbox_status  TEXT    NOT NULL DEFAULT 'unread' CHECK (inbox_status IN ('unread', 'archived', 'promoted')),
-  promoted_at   INTEGER
+  id             TEXT    PRIMARY KEY,
+  schedule_id    TEXT    NOT NULL,
+  session_id     TEXT    NOT NULL UNIQUE,
+  scheduled_for  INTEGER NOT NULL,
+  started_at     INTEGER NOT NULL,
+  ended_at       INTEGER,
+  outcome        TEXT    NOT NULL CHECK (outcome IN ('running', 'succeeded', 'failed', 'interrupted')),
+  summary        TEXT,
+  error          TEXT,
+  inbox_status   TEXT    NOT NULL DEFAULT 'unread' CHECK (inbox_status IN ('unread', 'archived', 'promoted')),
+  promoted_at    INTEGER,
+  final_entry_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS schedule_runs_by_inbox_started ON ${SCHEDULE_RUNS_TABLE} (inbox_status, started_at DESC);
 CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule_started ON ${SCHEDULE_RUNS_TABLE} (schedule_id, started_at DESC);
@@ -518,7 +519,7 @@ function migrateV13toV14(db: Database): void {
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('14', SCHEMA_VERSION_KEY)
 }
 
-/** v14 → v15：sessions 新增持久 kind 列并原地回填既有 worker、未晋升定时任务与历史孤儿 worker。 */
+/** v14 → v15：sessions 新增持久 kind 列并原地回填；schedule_runs 补齐可空 final_entry_id。 */
 function migrateV14toV15(db: Database): void {
   const tables = new Set(
     db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
@@ -574,7 +575,13 @@ function migrateV14toV15(db: Database): void {
       `)
     }
   }
-  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('15', SCHEMA_VERSION_KEY)
+  if (tables.has(SCHEDULE_RUNS_TABLE)) {
+    const columns = new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${SCHEDULE_RUNS_TABLE})`).all().map(row => row.name))
+    if (!columns.has('final_entry_id')) {
+      db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN final_entry_id INTEGER`)
+    }
+  }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
 // 引导和直接开库共用迁移顺序，能原地升级的版本不走备份重建。
@@ -626,7 +633,7 @@ export function initSchema(db: Database, databasePath: string): void {
     assertColumns(db, BOARD_MESSAGES_TABLE, ['collab_id', 'seq', 'sender', 'content', 'mentions_json', 'created_at'], databasePath)
     assertColumns(db, BOARD_TASKS_TABLE, ['id', 'collab_id', 'title', 'depends_on_json', 'owner', 'status', 'note', 'updated_at'], databasePath)
     assertColumns(db, SCHEDULES_TABLE, ['id', 'title', 'workspace', 'prompt', 'trigger_json', 'status', 'consecutive_failures', 'next_run_at', 'last_run_at', 'last_run_outcome', 'last_run_summary', 'created_at', 'updated_at'], databasePath)
-    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at'], databasePath)
+    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at', 'final_entry_id'], databasePath)
   }).immediate()
 }
 

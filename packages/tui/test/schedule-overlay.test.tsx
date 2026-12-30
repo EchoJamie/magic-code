@@ -633,7 +633,11 @@ describe('/schedule dual-view overlay', () => {
     const runsPicker = buildScheduleRunsPicker({
       schedule: dirty,
       scheduleId: dirty.id,
-      runs: [{ ...UNREAD_RUN, summary: emojiSummary }],
+      runs: [
+        { ...UNREAD_RUN, summary: emojiSummary },
+        { ...ARCHIVED_RUN, summary: '过期未执行', error: '过期未执行' },
+        { ...ARCHIVED_RUN, id: 'run-both', summary: '部分输出', error: '网络断开' },
+      ],
       unreadCount: 0,
     })
     expect(hasLoneSurrogate(runsPicker.rows[0]!.meta)).toBe(false)
@@ -641,6 +645,11 @@ describe('/schedule dual-view overlay', () => {
       expect(hasLoneSurrogate(line)).toBe(false)
       expect(line).not.toContain('\u001b')
     }
+    // 摘要与错误完全相同时不重复渲染两行；同时存在时列表预览优先展示错误
+    expect(runsPicker.rows[1]!.detail?.filter(line => line.includes('过期未执行'))).toHaveLength(1)
+    expect(runsPicker.rows[2]!.meta).toContain('网络断开')
+    expect(runsPicker.rows[2]!.detail).toContain('摘要：部分输出')
+    expect(runsPicker.rows[2]!.detail).toContain('错误：网络断开')
   })
 
   test('archived session /schedule rejects disconnected and extra args cleanly', () => {

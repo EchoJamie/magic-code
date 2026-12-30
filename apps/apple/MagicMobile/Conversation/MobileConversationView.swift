@@ -23,7 +23,7 @@ struct MobileConversationView: View {
             Group {
                 if let session = model.session {
                     MobileConversationStream(store: model.store, session: session.id, nodeId: model.node,
-                        work: model.work, report: model.report, jump: model.streamJump,
+                        work: model.report == nil ? model.work : nil, report: model.report, jump: model.streamJump,
                         onModelChoice: { draft.selectedTier = $0 },
                         onPatch: { model.artifact = .patch($0) },
                         onLog: { model.artifact = .log($0) },

@@ -56,6 +56,7 @@ export type ScheduleRunRecord = {
   readonly error: string | null
   readonly inboxStatus: ScheduleInboxStatus
   readonly promotedAt: number | null
+  readonly finalEntryId?: number
 }
 
 // —— 控制面命令 ——

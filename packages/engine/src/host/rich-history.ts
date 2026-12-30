@@ -1,10 +1,10 @@
 import { expandDisplayEntry } from '@magic/agent-core'
 import {
   CONTROL_FRAME_BUDGET_BYTES, CONTROL_RESERVE_BYTES, HISTORY_ENTRY_PREVIEW_BYTES,
-  type Entry, type RichEntry,
+  type Entry, type RichBlock, type RichEntry, type ScheduleRunRecord,
 } from '@magic/protocol'
 import type { RecordsStore } from '../data/index.ts'
-import { richHistory } from './rich.ts'
+import { richBlocks, richHistory } from './rich.ts'
 import { clipTextBytes, fitEntryToWire, wireBytesOf } from './wire-view.ts'
 
 /** 单个高亮块或工具组也可能超出一帧。沿用历史预览预算，保留同一条记录的正文或步骤。 */
@@ -99,4 +99,36 @@ export async function readRichHistory(store: RecordsStore, session: string, befo
     return { rich: rich.slice(i + 1), before: rich[i + 1]!.id }
   }
   return { rich, before: cursor }
+}
+
+/**
+ * 读取收件箱战报锚定的最终助手回复正文（纯 `RichBlock[]`）。
+ *
+ * - 落定时写入了 `finalEntryId`：严格读取该条目，确保晋升后的后续对话不会覆盖战报正文；
+ * - 历史运行 `finalEntryId` 缺席：确定性回退到该会话最后一条 `assistant` 条目；
+ * - 仅返回最终回复正文块，不含思考过程、工具活动或用户输入，并遵守单帧 wire 预算。
+ */
+export async function readReportBlocks(
+  store: RecordsStore,
+  run: Pick<ScheduleRunRecord, 'sessionId' | 'finalEntryId'>,
+  reserveBytes = CONTROL_RESERVE_BYTES,
+): Promise<readonly RichBlock[]> {
+  const raw = run.finalEntryId !== undefined
+    ? store.readEntry(run.sessionId, run.finalEntryId)
+    : store.readLastEntryOfKind(run.sessionId, 'assistant')
+  if (!raw || raw.kind !== 'assistant') return []
+  const expanded = await expandDisplayEntry(store, raw)
+  const text = 'text' in expanded.content ? expanded.content.text : ''
+  if (text.trim() === '') return []
+  const budget = Math.max(1024, CONTROL_FRAME_BUDGET_BYTES - reserveBytes)
+  const fittedText = clipTextBytes(text, budget)
+  const blocks = richBlocks(fittedText)
+  if (wireBytesOf(blocks) <= budget) return blocks
+  // 高亮 token / 表格结构放大序列化体积超出一帧预算时，降级为预算内纯段落预览。
+  let limit = Math.min(HISTORY_ENTRY_PREVIEW_BYTES, budget)
+  for (;;) {
+    const fallback: readonly RichBlock[] = [{ kind: 'prose', spans: [{ text: clipTextBytes(text, limit) }] }]
+    if (wireBytesOf(fallback) <= budget || limit <= 256) return fallback
+    limit = Math.max(256, Math.floor(limit / 2))
+  }
 }

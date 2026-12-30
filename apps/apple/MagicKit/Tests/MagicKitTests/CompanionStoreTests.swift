@@ -154,7 +154,7 @@ import Vision
     #expect(ScheduleInboxStatus.archived.title(.en) == "Archived")
 }
 
-@Test @MainActor func offlineInboxKeepsReadContentScopedToDataDirectoryAndNode() {
+@Test @MainActor func offlineInboxKeepsReadContentScopedToDataDirectoryAndNode() async {
     let store = CompanionStore()
     let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let executable = home.appending(path: "engine")
@@ -167,20 +167,30 @@ import Vision
     remote.summary = "remote"
     remote.startedAt = 3
     store.replaceReports([local, remote], localNode: "mac", directNode: nil)
-    let body = RichEntry(id: 1, kind: .assistant, blocks: [.prose(.init(spans: [.init(text: "local report")]))])
-    let key = DesktopTarget(local.sessionId, nodeId: nil)
-    store.viewedReports[key] = [body]
+    let body: [RichBlock] = [.prose(.init(spans: [.init(text: "local report")]))]
+    let key = DesktopTarget(local.id, nodeId: nil)
+    store.viewedReports[key] = body
     store.disconnect()
     store.configureLocal(executable: executable, home: home, parent: home)
     store.replaceReports([remote, local], localNode: "mac", directNode: "mini")
     #expect(store.reports.map(\.nodeId) == ["mini", nil])
     #expect(store.reports.map(\.summary) == ["remote", "local"])
-    #expect(store.viewedReports[key] == [body])
-    #expect(store.viewedReports[DesktopTarget(remote.sessionId, nodeId: "mini")] == nil)
+    #expect(store.viewedReports[key] == body)
+    #expect(store.viewedReports[DesktopTarget(remote.id, nodeId: "mini")] == nil)
     local.inboxStatus = .archived
     store.replaceReports([local], localNode: "mac", directNode: nil)
     #expect(store.reports.map(\.inboxStatus) == [.archived])
-    #expect(store.viewedReports[key] == [body])
+    #expect(store.viewedReports[key] == body)
+    let content = ReportContent()
+    await content.read(store: store, report: local, nodeId: nil)
+    #expect(content.loaded)
+    #expect(content.hasCachedBody)
+    #expect(content.blocks == body)
+    let uncached = ReportContent()
+    await uncached.read(store: store, report: remote, nodeId: "mini")
+    #expect(uncached.loaded)
+    #expect(!uncached.hasCachedBody)
+    #expect(uncached.blocks.isEmpty)
     store.configureLocal(executable: executable, home: home, parent: home.appending(path: "other"))
     #expect(store.reports.isEmpty)
     #expect(store.viewedReports.isEmpty)

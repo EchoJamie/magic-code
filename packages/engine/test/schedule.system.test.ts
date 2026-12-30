@@ -334,7 +334,22 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
     const { magic, ws } = makeSandbox('mobile')
     const store = createRecordsStore({ dataDir: magic.base, workspace: [ws] })
     seedReport(store, ws)
-    store.schedules.recordTerminalRun({ id: 'new', scheduleId: 'daily', sessionId: 'later', scheduledFor: 3, at: 4, outcome: 'succeeded', inboxStatus: 'archived' })
+    store.createSession('later', 3)
+    store.anchorSessionWorkspace('later', [ws])
+    const laterSvc = store.serviceFor('later')
+    laterSvc.appendEntry({ kind: 'user', at: 3, content: { text: '定时巡检提示词' } })
+    laterSvc.appendEntry({ kind: 'tool-call', at: 3, content: { text: '' }, payload: { id: 'c1', name: 'exec', args: { command: 'git status' } } })
+    laterSvc.appendEntry({ kind: 'tool-result', at: 3, content: { text: 'clean' }, payload: { call: 'c1', ok: true, output: { text: 'clean' } } })
+    const laterFinalId = laterSvc.appendEntry({
+      kind: 'assistant',
+      at: 4,
+      content: { text: '## 日报结论\n\n全部检查通过。' },
+      payload: { reasoning: '内部思考不应暴露' },
+    })
+    store.schedules.recordTerminalRun({
+      id: 'new', scheduleId: 'daily', sessionId: 'later', scheduledFor: 3, at: 4,
+      outcome: 'succeeded', inboxStatus: 'archived', finalEntryId: laterFinalId,
+    })
     store.schedules.setStatus('daily', 'faulted', null, 5)
     cleanups.push(() => store.close())
     const { launcher, spawns } = createFakeLauncher({
@@ -364,6 +379,14 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
     expect(latest.nextRun?.id).toBe('new')
     const linked = await rpc({ t: 'companion.report', request: 'linked', runId: 'r' })
     expect(linked.report).toMatchObject({ sessionId: 'report', inboxStatus: 'unread', title: '日报', faulted: true })
+    expect(linked.reportBlocks).toEqual([])
+    const fullReport = await rpc({ t: 'companion.report', request: 'full-report', runId: 'new' })
+    expect(fullReport.report?.finalEntryId).toBe(laterFinalId)
+    expect(fullReport.reportBlocks?.map(b => b.kind)).toEqual(['heading', 'prose'])
+    expect(JSON.stringify(fullReport.reportBlocks)).toContain('日报结论')
+    expect(JSON.stringify(fullReport.reportBlocks)).not.toContain('内部思考')
+    expect(JSON.stringify(fullReport.reportBlocks)).not.toContain('定时巡检提示词')
+    expect(JSON.stringify(fullReport.reportBlocks)).not.toContain('git status')
     await rpc({ t: 'companion.compact', request: 'empty', session: 'report' })
     await waitUntil(() => {
       const event = store.latestEvent('report', ['compact.state'])

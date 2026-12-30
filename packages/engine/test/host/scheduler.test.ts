@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent, QuestionAnswer, QuestionRequest, ScheduleTrigger } from '@magic/protocol'
+import { CONTROL_FRAME_BUDGET_BYTES, type KernelEvent, type QuestionAnswer, type QuestionRequest, type ScheduleTrigger } from '@magic/protocol'
 import { MAX_TIMER_CHUNK_MS } from '../../src/data/index.ts'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { createEngineHooks } from '../../src/host/manager/hooks.ts'
@@ -1392,5 +1392,192 @@ describe('Manager scheduler (Layer 1)', () => {
     const [run] = store.schedules.listRuns({ scheduleId: s.id })
     expect(run?.outcome).toBe('failed')
     expect(run?.error).toBe('模型错误（瞬时 · cantrip/qwen-plus）：HTTP 404（404 Not Found）：上游返回了 HTML 错误页')
+  }))
+
+  test('落定持久化 final_entry_id；companion.report 仅返回最终助手回复块，不含思考、工具、用户提示或晋升后多轮回复', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    const s = h.scheduler.create({
+      title: '巡检战报',
+      workspace: ws,
+      prompt: '检查服务状态并汇总',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    const run = h.launched[0]!.run
+    const executor = [...h.executors].find(e => e.run.session === run.sessionId)!
+    const svc = store.serviceFor(run.sessionId)
+
+    svc.appendEntry({ kind: 'user', at: h.now(), content: { text: 'USER_PROMPT_MUST_NOT_APPEAR' } })
+    const midAssistant = svc.appendEntry({
+      kind: 'assistant',
+      at: h.now() + 1,
+      content: { text: 'INTERMEDIATE_TURN_MUST_NOT_APPEAR' },
+      payload: { reasoning: 'MID_REASONING_HIDDEN', reasoningMs: 500, hasToolCalls: true },
+    })
+    svc.appendEntry({
+      kind: 'tool-call',
+      at: h.now() + 2,
+      content: { text: '' },
+      payload: { id: 'c1', name: 'exec', args: { command: 'TOOL_CMD_HIDDEN' } },
+    })
+    svc.appendEntry({
+      kind: 'tool-result',
+      at: h.now() + 3,
+      content: { text: 'TOOL_OUTPUT_HIDDEN' },
+      payload: { call: 'c1', ok: true, output: { text: 'TOOL_OUTPUT_HIDDEN' } },
+    })
+    const finalReply = [
+      '# 巡检结论',
+      '',
+      '| 模块 | 状态 |',
+      '| --- | --- |',
+      '| Engine | 正常 |',
+      '',
+      '```ts',
+      'const healthy = true',
+      '```',
+    ].join('\n')
+    const finalAssistant = svc.appendEntry({
+      kind: 'assistant',
+      at: h.now() + 4,
+      content: { text: finalReply },
+      payload: { reasoning: 'FINAL_REASONING_HIDDEN', reasoningMs: 1200 },
+    })
+
+    h.ctx.onEvent(executor, { id: 1, at: h.now() + 1, turn: 1, session: run.sessionId, kind: 'message.assistant', data: { entry: midAssistant } } as unknown as KernelEvent)
+    h.ctx.onEvent(executor, { id: 2, at: h.now() + 4, turn: 1, session: run.sessionId, kind: 'message.assistant', data: { entry: finalAssistant } } as unknown as KernelEvent)
+    h.ctx.onEvent(executor, { id: 3, at: h.now() + 5, turn: 1, session: run.sessionId, kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
+    await h.scheduler.flush()
+
+    const settledRun = store.schedules.getRun(run.id)!
+    expect(settledRun.finalEntryId).toBe(finalAssistant)
+    expect(settledRun.summary).toContain('巡检结论')
+
+    const first = await localCompanion(h.ctx, { t: 'companion.report', request: 'rep-1', runId: run.id })
+    expect(first.report?.finalEntryId).toBe(finalAssistant)
+    expect(first.rich).toBeUndefined()
+    expect(first.reportBlocks?.map(b => b.kind)).toEqual(['heading', 'table', 'code'])
+    const serialized = JSON.stringify(first.reportBlocks)
+    expect(serialized).toContain('巡检结论')
+    expect(serialized).toContain('Engine')
+    expect(serialized).toContain('healthy')
+    expect(serialized).not.toContain('USER_PROMPT_MUST_NOT_APPEAR')
+    expect(serialized).not.toContain('INTERMEDIATE_TURN_MUST_NOT_APPEAR')
+    expect(serialized).not.toContain('MID_REASONING_HIDDEN')
+    expect(serialized).not.toContain('FINAL_REASONING_HIDDEN')
+    expect(serialized).not.toContain('TOOL_CMD_HIDDEN')
+    expect(serialized).not.toContain('TOOL_OUTPUT_HIDDEN')
+
+    // 晋升后追加多轮对话，schedule_runs.final_entry_id 与 companion.report 仍锚定原始落定回复
+    expect(store.schedules.promoteSessionRun(run.sessionId, h.now() + 10).promoted).toBe(true)
+    svc.appendEntry({ kind: 'user', at: h.now() + 11, content: { text: '继续展开说明' } })
+    svc.appendEntry({ kind: 'assistant', at: h.now() + 12, content: { text: 'LATER_TURN_REPLY_MUST_NOT_OVERWRITE' } })
+
+    const afterPromote = await localCompanion(h.ctx, { t: 'companion.report', request: 'rep-2', runId: run.id })
+    expect(afterPromote.report?.finalEntryId).toBe(finalAssistant)
+    expect(afterPromote.reportBlocks).toEqual(first.reportBlocks)
+    expect(JSON.stringify(afterPromote.reportBlocks)).not.toContain('LATER_TURN_REPLY_MUST_NOT_OVERWRITE')
+  }))
+
+  test('旧库运行（final_entry_id 为 NULL）回退到最后一条 assistant 条目；不臆造空末条回退；失败运行保留 error', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    const s = h.scheduler.create({
+      title: '历史兼容验证',
+      workspace: ws,
+      prompt: '检查',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+
+    // 1. 历史运行（final_entry_id = NULL）：回退取最后一条 assistant，剥离思考和工具
+    store.createSession('sess-legacy', h.now())
+    const legacySvc = store.serviceFor('sess-legacy')
+    legacySvc.appendEntry({ kind: 'user', at: h.now(), content: { text: 'LEGACY_USER' } })
+    legacySvc.appendEntry({ kind: 'assistant', at: h.now() + 1, content: { text: 'LEGACY_EARLIER' } })
+    legacySvc.appendEntry({ kind: 'tool-call', at: h.now() + 2, content: { text: '' }, payload: { id: 'tc1', name: 'read', args: { path: 'a.ts' } } })
+    legacySvc.appendEntry({ kind: 'tool-result', at: h.now() + 3, content: { text: 'FILE_CONTENT' }, payload: { call: 'tc1', ok: true, output: { text: 'FILE_CONTENT' } } })
+    legacySvc.appendEntry({
+      kind: 'assistant',
+      at: h.now() + 4,
+      content: { text: '## 历史最终回复\n\n一切正常。' },
+      payload: { reasoning: 'LEGACY_REASONING', reasoningMs: 300 },
+    })
+    store.schedules.recordTerminalRun({
+      id: 'run-legacy',
+      scheduleId: s.id,
+      sessionId: 'sess-legacy',
+      scheduledFor: h.now(),
+      at: h.now() + 5,
+      outcome: 'succeeded',
+      summary: '旧摘要',
+    })
+    const legacyRes = await localCompanion(h.ctx, { t: 'companion.report', request: 'leg-1', runId: 'run-legacy' })
+    expect(legacyRes.report?.finalEntryId).toBeUndefined()
+    expect(legacyRes.reportBlocks?.map(b => b.kind)).toEqual(['heading', 'prose'])
+    const legacyJson = JSON.stringify(legacyRes.reportBlocks)
+    expect(legacyJson).toContain('历史最终回复')
+    expect(legacyJson).not.toContain('LEGACY_EARLIER')
+    expect(legacyJson).not.toContain('LEGACY_REASONING')
+    expect(legacyJson).not.toContain('LEGACY_USER')
+    expect(legacyJson).not.toContain('FILE_CONTENT')
+
+    // 2. 末条 assistant 正文为空时不向前臆造回退
+    store.createSession('sess-empty-last', h.now())
+    const emptySvc = store.serviceFor('sess-empty-last')
+    emptySvc.appendEntry({ kind: 'assistant', at: h.now() + 1, content: { text: 'EARLIER_NON_EMPTY' } })
+    const emptyFinal = emptySvc.appendEntry({
+      kind: 'assistant',
+      at: h.now() + 2,
+      content: { text: '' },
+      payload: { reasoning: 'ONLY_THINKING' },
+    })
+    store.schedules.recordTerminalRun({
+      id: 'run-empty-last',
+      scheduleId: s.id,
+      sessionId: 'sess-empty-last',
+      scheduledFor: h.now(),
+      at: h.now() + 3,
+      outcome: 'succeeded',
+      finalEntryId: emptyFinal,
+    })
+    const emptyRes = await localCompanion(h.ctx, { t: 'companion.report', request: 'emp-1', runId: 'run-empty-last' })
+    expect(emptyRes.reportBlocks).toEqual([])
+
+    // 3. 失败运行无助手回复：保留 error，reportBlocks 为空
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    const failRun = h.launched[0]!.run
+    const failExec = [...h.executors].find(e => e.run.session === failRun.sessionId)!
+    h.ctx.onEvent(failExec, { id: 10, at: h.now() + 10, turn: 1, session: failRun.sessionId, kind: 'error', data: { message: '模型鉴权失败' } } as unknown as KernelEvent)
+    h.ctx.onEvent(failExec, { id: 11, at: h.now() + 11, turn: 1, session: failRun.sessionId, kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
+    await h.scheduler.flush()
+    const failRes = await localCompanion(h.ctx, { t: 'companion.report', request: 'fail-1', runId: failRun.id })
+    expect(failRes.report?.outcome).toBe('failed')
+    expect(failRes.report?.error).toBe('模型鉴权失败')
+    expect(failRes.report?.finalEntryId).toBeUndefined()
+    expect(failRes.reportBlocks).toEqual([])
+
+    // 4. 超大 blob 助手回复遵守单帧 wire 预算
+    store.createSession('sess-huge', h.now())
+    const hugeSvc = store.serviceFor('sess-huge')
+    const hugeBody = '```ts\n' + 'const line = "hello_world_12345"\n'.repeat(25_000) + '```'
+    const hugeBlob = await store.blobs.put(hugeBody)
+    const hugeEntry = hugeSvc.appendEntry({ kind: 'assistant', at: h.now() + 20, content: { blob: hugeBlob } })
+    store.schedules.recordTerminalRun({
+      id: 'run-huge',
+      scheduleId: s.id,
+      sessionId: 'sess-huge',
+      scheduledFor: h.now(),
+      at: h.now() + 21,
+      outcome: 'succeeded',
+      summary: '超大报告',
+      finalEntryId: hugeEntry,
+    })
+    const hugeRes = await localCompanion(h.ctx, { t: 'companion.report', request: 'huge-1', runId: 'run-huge' })
+    expect(hugeRes.reportBlocks?.length).toBeGreaterThan(0)
+    expect(Buffer.byteLength(JSON.stringify({ t: 'companion.result', request: 'huge-1', ...hugeRes }), 'utf8'))
+      .toBeLessThan(CONTROL_FRAME_BUDGET_BYTES)
   }))
 })

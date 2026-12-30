@@ -1,12 +1,13 @@
 import {
-  CONTROL_DIRECTORY_LIMIT,
+  CONTROL_DIRECTORY_LIMIT, CONTROL_RESERVE_BYTES,
   type CompanionLocation, type CompanionReport, type CompanionResult, type CompanionRPC,
   type ScheduleRunRecord, type ScheduleSummary,
 } from '@magic/protocol'
 import { query } from '../../state/observation.ts'
 import { companionSettings } from '../../state/companion-settings.ts'
 import { resolveManagedModel } from '../../state/agent-models.ts'
-import { readRichHistory } from '../rich-history.ts'
+import { readReportBlocks, readRichHistory } from '../rich-history.ts'
+import { wireBytesOf } from '../wire-view.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from '../work-context.ts'
 import { sendToExecutor } from '../executor-control.ts'
@@ -65,7 +66,10 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       return { workspaces: listNodeWorkspaces(magic, store).map(row => ({ ...row, ...location(ctx) })) }
     case 'companion.report': {
       const run = store.schedules.getRun(msg.runId)
-      return run ? { report: report(ctx, run) } : {}
+      if (!run) return {}
+      const detail = report(ctx, run)
+      const reportBlocks = await readReportBlocks(store, run, CONTROL_RESERVE_BYTES + wireBytesOf(detail))
+      return { report: detail, reportBlocks }
     }
     case 'companion.schedule': {
       const command = msg.command

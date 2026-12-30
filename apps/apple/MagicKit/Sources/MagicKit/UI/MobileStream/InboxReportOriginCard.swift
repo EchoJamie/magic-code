@@ -4,9 +4,18 @@ import SwiftUI
 struct InboxReportOriginCard: View {
     let store: CompanionStore
     let report: CompanionReport
+    let showSummary: Bool
     let onArchive: (CompanionReport) -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
+
+    init(store: CompanionStore, report: CompanionReport, showSummary: Bool = false,
+         onArchive: @escaping (CompanionReport) -> Void) {
+        self.store = store
+        self.report = report
+        self.showSummary = showSummary
+        self.onArchive = onArchive
+    }
 
     var body: some View {
         let faulted = report.faulted == true
@@ -20,7 +29,10 @@ struct InboxReportOriginCard: View {
             style.hairline.frame(height: 0.5)
             VStack(alignment: .leading, spacing: 6) {
                 Text([date, duration, workspace].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(style.muted)
-                if let summary = report.summary ?? report.error {
+                if let error = report.error {
+                    Text(error).font(.system(size: 14)).lineSpacing(3)
+                        .foregroundStyle(report.outcome.color(style)).textSelection(.enabled)
+                } else if showSummary, let summary = report.summary {
                     Text(summary).font(.system(size: 14)).lineSpacing(3).textSelection(.enabled)
                 }
                 if report.inboxStatus == .unread || faulted {

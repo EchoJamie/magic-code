@@ -247,6 +247,10 @@ export type RecordsStore = {
    * 写入仍走实例（会话归属由实例承载，见文件头注）；**读**没有那个约束。
    */
   readEntries(session: SessionId, range?: EntryRange): AsyncIterable<Entry>
+  /** 按 id 同步读取单条记录；不存在返回 undefined。 */
+  readEntry(session: SessionId, id: RecordId): Entry | undefined
+  /** 按 (session, id) 索引倒序读取会话中最后一条指定 kind 的记录。 */
+  readLastEntryOfKind(session: SessionId, kind: Entry['kind']): Entry | undefined
   /**
    * **倒序、有界读**——`before` 之前（不含）最近的至多 `limit` 条，按记录序交回。
    *
@@ -490,6 +494,18 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
       WHERE session = ? AND id < ? AND kind != 'continuation'
       ORDER BY id DESC
       LIMIT ?`,
+  )
+  const selectEntryById = db.query<EntryRow, [string, number]>(
+    `SELECT id, session, turn_id, kind, content_kind, content_text, content_blob, payload, at, source
+       FROM ${ENTRIES_TABLE}
+      WHERE session = ? AND id = ?`,
+  )
+  const selectLastEntryByKind = db.query<EntryRow, [string, string]>(
+    `SELECT id, session, turn_id, kind, content_kind, content_text, content_blob, payload, at, source
+       FROM ${ENTRIES_TABLE}
+      WHERE session = ? AND kind = ?
+      ORDER BY id DESC
+      LIMIT 1`,
   )
   const selectEvents = db.query<EventRow, [string, number, number]>(
     `SELECT id, session, turn_id, step_id, generation, at, kind, data
@@ -756,6 +772,18 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     return rows.reverse().map(entryOfRow)
   }
 
+  function readEntry(sessionId: SessionId, id: RecordId): Entry | undefined {
+    assertSessionId(sessionId)
+    const row = selectEntryById.get(sessionId, id)
+    return row === null ? undefined : entryOfRow(row)
+  }
+
+  function readLastEntryOfKind(sessionId: SessionId, kind: Entry['kind']): Entry | undefined {
+    assertSessionId(sessionId)
+    const row = selectLastEntryByKind.get(sessionId, kind)
+    return row === null ? undefined : entryOfRow(row)
+  }
+
   function readEvents(sessionId: SessionId): AsyncIterable<KernelEvent> {
     assertSessionId(sessionId)
     return paginate(
@@ -1014,6 +1042,8 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     },
 
     readEntries,
+    readEntry,
+    readLastEntryOfKind,
     readEvents,
     readEvent,
     latestEvent,
