@@ -34,7 +34,7 @@ disable-model-invocation: false
 | `Feature` | `37e88924-237e-4b1f-b668-6a685f424b9b` |
 | `Improvement` | `76772eba-5745-4083-b690-6d8afef53db3` |
 | `Area › area:agent-core` | `0fb21006-b770-494a-9266-06b0a6135f7d` |
-| `Area › area:companion-ui` | `ea6b4c89-2f3b-4b98-8b14-5b844c03a2d3` |
+| `Area › area:companion-ui` | `ea6b4c89-2f3f-4b98-8b14-5b844c03a2d3` |
 | `Area › area:engine` | `4ce21557-7e1b-492d-a86e-04b582d7f817` |
 | `Area › area:infra` | `04f507ae-58fa-4d1b-a4c5-e47914159417` |
 | `Area › area:tui` | `0ddaa877-7714-480c-8f41-6a6b80df3050` |
