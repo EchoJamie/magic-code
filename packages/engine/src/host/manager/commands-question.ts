@@ -2,16 +2,29 @@
 import type { ClientToManager } from '@magic/protocol'
 import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerNativeConfigSlice,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
 
-function clearQuestionAttention(ctx: ManagerContext, executor: Executor, requestId: string): void {
+export type CommandsQuestionContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections' | 'sessions'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'questionRequests'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'pushRuns'>>
+
+function clearQuestionAttention(ctx: CommandsQuestionContext, executor: Executor, requestId: string): void {
   const root = ctx.sessions.workRoot(executor.run.session ?? '')
   if (root !== '' && ctx.store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
     ctx.store.attention.clear(root)
   }
 }
 
-function settleQuestionWatchers(ctx: ManagerContext, executor: Executor, requestId: string): void {
+function settleQuestionWatchers(ctx: CommandsQuestionContext, executor: Executor, requestId: string): void {
   for (const watcher of ctx.connections.watching(executor)) {
     watcher.link.send({ t: 'question.settled', requestId })
   }
@@ -21,7 +34,7 @@ function settleQuestionWatchers(ctx: ManagerContext, executor: Executor, request
 
 /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 交由对应请求回调落定。 */
 export function answerQuestion(
-  ctx: ManagerContext,
+  ctx: CommandsQuestionContext,
   conn: ClientConn,
   message: Extract<ClientToManager, { t: 'question.answer' }>,
 ): void {
@@ -43,7 +56,7 @@ export function answerQuestion(
   settleQuestionWatchers(ctx, pending.executor, answer.requestId)
 }
 
-export function cancelQuestion(ctx: ManagerContext, requestId: string, executor?: Executor): void {
+export function cancelQuestion(ctx: CommandsQuestionContext, requestId: string, executor?: Executor): void {
   const pending = ctx.questionRequests.get(requestId)
   if (pending === undefined) return
   ctx.questionRequests.delete(requestId)
@@ -58,7 +71,7 @@ export function cancelQuestion(ctx: ManagerContext, requestId: string, executor?
 }
 
 /** 计划确认可由伴侣或接回会话的终端继续处理，密码请求随最后一个可答复的窗口离开而取消。 */
-export function cancelUnwatchedAuth(ctx: ManagerContext): void {
+export function cancelUnwatchedAuth(ctx: CommandsQuestionContext): void {
   if (ctx.native.hasDesktopObserver) return
   for (const [requestId, pending] of ctx.questionRequests) {
     if (pending.kind === 'secret-auth' && ctx.connections.watching(pending.executor).length === 0) {
@@ -70,7 +83,7 @@ export function cancelUnwatchedAuth(ctx: ManagerContext): void {
 export function clearSessionQuestion(_session: string): void {}
 
 export function replayQuestions(
-  ctx: ManagerContext,
+  ctx: Readonly<Pick<ManagerCollaborationSlice, 'questionRequests'>>,
   conn: ClientConn,
   _session: string | null,
   executor?: Executor,

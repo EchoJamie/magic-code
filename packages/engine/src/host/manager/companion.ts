@@ -11,21 +11,72 @@ import { wireBytesOf } from '../wire-view.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from '../work-context.ts'
 import { sendToExecutor } from '../executor-control.ts'
-import { requestCompaction } from './commands.ts'
-import { acceptSessionInput, watchInputConsumption } from './commands-input.ts'
+import { requestCompaction, type RequestCompactionContext } from './commands-work.ts'
+import {
+  acceptSessionInput,
+  watchInputConsumption,
+  type AcceptSessionInputContext,
+  type WatchInputConsumptionContext,
+} from './commands-input.ts'
 import { mutateSchedule } from './scheduler.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCollaborationSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerLifecycleCapabilities,
+  ManagerMcpSlice,
+  ManagerNativeConfigSlice,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
 
-const location = (ctx: ManagerContext): CompanionLocation => ({
+export type CompanionLocationContext =
+  & Readonly<Pick<ManagerClusterSlice, 'cluster'>>
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'nodeName'>>
+
+export type ScheduleSummaryContext =
+  & CompanionLocationContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'scheduler'>>
+  & Readonly<Pick<ManagerClusterSlice, 'remoteWorks'>>
+
+export type LocalCompanionContext =
+  & CompanionLocationContext
+  & RequestCompactionContext
+  & AcceptSessionInputContext
+  & WatchInputConsumptionContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'btw'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors'>>
+  & Readonly<Pick<ManagerMcpSlice, 'mcpCatalog'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaboration' | 'sessionEffectiveModel'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'workerEnvironment'>>
+  & Readonly<Pick<ManagerLifecycleCapabilities, 'startMember'>>
+
+export type CompanionContext =
+  & LocalCompanionContext
+  & Readonly<Pick<ManagerClusterSlice, 'router'>>
+
+const location = (ctx: CompanionLocationContext): CompanionLocation => ({
   nodeId: ctx.cluster.getSelfNodeId(), nodeName: ctx.nodeName,
 })
 
-function report(ctx: ManagerContext, run: ScheduleRunRecord, schedule = ctx.store.schedules.get(run.scheduleId)!): CompanionReport {
+function report(
+  ctx: CompanionLocationContext & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>,
+  run: ScheduleRunRecord,
+  schedule = ctx.store.schedules.get(run.scheduleId)!,
+): CompanionReport {
   const workspace = ctx.store.readSessionSummary(run.sessionId)?.workspace?.[0] ?? schedule.workspace
   return { ...run, ...location(ctx), title: schedule.title, workspace, ...(schedule.status === 'faulted' && { faulted: true }) }
 }
 
-export function scheduleSummary(ctx: ManagerContext, scope: 'all' | 'local'): ScheduleSummary {
+export function scheduleSummary(ctx: ScheduleSummaryContext, scope: 'all' | 'local'): ScheduleSummary {
   const { schedules } = ctx.store
   const running = schedules.running()
   const [last] = schedules.listRuns({ inboxStatus: 'unread', finished: true, limit: 1 })
@@ -53,7 +104,7 @@ function runPage(runs: CompanionReport[], more: boolean): Result {
 }
 
 /** 节点本地执行；集群入站请求到这里为止，不能再扇出。 */
-export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Promise<Result> {
+export async function localCompanion(ctx: LocalCompanionContext, msg: CompanionRPC): Promise<Result> {
   const { store, options, scheduler, sessions } = ctx
   const { magic, coding } = options
   const environment = () => ctx.workerEnvironment!()
@@ -206,7 +257,7 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
   }
 }
 
-export async function companion(ctx: ManagerContext, message: CompanionRPC): Promise<Result> {
+export async function companion(ctx: CompanionContext, message: CompanionRPC): Promise<Result> {
   async function remote(nodeId: string): Promise<Result> {
     const response = await ctx.router.callRpc<Result>(nodeId, 'companion', message)
     return response.ok ? response.result : { error: response.error }

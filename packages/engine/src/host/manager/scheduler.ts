@@ -18,14 +18,14 @@ import {
   DEFAULT_SCHEDULE_FAULT_THRESHOLD,
   MAX_TIMER_CHUNK_MS,
 } from '../../data/index.ts'
-import type { ManagerContext } from './context.ts'
-import { createSchedulerBroadcaster } from './scheduler-broadcast.ts'
-import { createScheduleCrud } from './scheduler-crud.ts'
-import { createScheduleModelResolver } from './scheduler-model.ts'
-import { createExecutorMutationHandler } from './scheduler-mutation.ts'
-import { createScheduleQueue } from './scheduler-queue.ts'
-import { createScheduleSettlement } from './scheduler-settlement.ts'
-import { createScheduleTimer } from './scheduler-timer.ts'
+import type { ManagerRuntimeDepsSlice } from './context.ts'
+import { createSchedulerBroadcaster, type SchedulerBroadcastContext } from './scheduler-broadcast.ts'
+import { createScheduleCrud, type SchedulerCrudContext } from './scheduler-crud.ts'
+import { createScheduleModelResolver, type SchedulerModelContext } from './scheduler-model.ts'
+import { createExecutorMutationHandler, type SchedulerMutationContext } from './scheduler-mutation.ts'
+import { createScheduleQueue, type SchedulerQueueContext } from './scheduler-queue.ts'
+import { createScheduleSettlement, type SchedulerSettlementContext } from './scheduler-settlement.ts'
+import { createScheduleTimer, type SchedulerTimerContext } from './scheduler-timer.ts'
 import type {
   ManagerScheduler,
   SchedulerConfig,
@@ -81,7 +81,17 @@ function resolveSchedulerConfig(options: SchedulerOptions): SchedulerConfig {
   }
 }
 
-export function installScheduler(ctx: ManagerContext, options: SchedulerOptions = {}): ManagerScheduler {
+export type SchedulerContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'hooks'>>
+  & SchedulerBroadcastContext
+  & SchedulerCrudContext
+  & SchedulerModelContext
+  & SchedulerMutationContext
+  & SchedulerQueueContext
+  & SchedulerSettlementContext
+  & SchedulerTimerContext
+
+export function installScheduler(ctx: SchedulerContext, options: SchedulerOptions = {}): ManagerScheduler {
   const { hooks } = ctx
   const state = createSchedulerState()
   const config = resolveSchedulerConfig(options)

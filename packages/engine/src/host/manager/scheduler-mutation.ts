@@ -15,7 +15,24 @@ import type {
 } from '@magic/protocol'
 import { computeNextRunAt, validateScheduleTrigger } from '../../data/index.ts'
 import type { Executor } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type SchedulerMutationContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'storeClosed'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'questionRequests'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'environmentFor'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'notify'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'pushRuns'>>
 import type { ScheduleCrud } from './scheduler-crud.ts'
 import type { ScheduleModelResolver } from './scheduler-model.ts'
 import { buildConfirmationQuestion, normalizeScheduleWorkspace } from './scheduler-prompt.ts'
@@ -39,7 +56,7 @@ type PreparedMutation =
     }
 
 export function createExecutorMutationHandler(
-  ctx: ManagerContext,
+  ctx: SchedulerMutationContext,
   state: SchedulerRuntimeState,
   modelResolver: ScheduleModelResolver,
   settlement: ScheduleSettlement,

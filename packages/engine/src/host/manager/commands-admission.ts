@@ -20,16 +20,40 @@ import { controlLink } from '../control-plane.ts'
 import { resumeLineText } from '../session-management.ts'
 import { linkOf, type Link } from '../wire.ts'
 import { buildWorkContextSnapshot, validateTargetWorkspace } from '../work-context.ts'
-import { identityWithNode, stampLocalResumeOrigin } from './commands-prewarm.ts'
-import { cancelUnwatchedAuth } from './commands-question.ts'
+import { identityWithNode, stampLocalResumeOrigin, type LocalOriginContext } from './commands-prewarm.ts'
+import { cancelUnwatchedAuth, type CommandsQuestionContext } from './commands-question.ts'
 import { welcomeNotices } from './commands-read.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCommandsCapabilities,
+  ManagerExecutorsSlice,
+  ManagerMcpSlice,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type CommandsAdmissionContext =
+  & LocalOriginContext
+  & CommandsQuestionContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'diagnosticLog' | 'evidencePaths' | 'now'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'available' | 'control' | 'executors' | 'stopped'>>
+  & Readonly<Pick<ManagerMcpSlice, 'mcpHost' | 'probed'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'currentRevision' | 'runsView'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'reconcileNotice'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'retarget' | 'spawnFresh'>>
+  & Readonly<Pick<
+    ManagerCommandsCapabilities,
+    'answerQuestion' | 'catalog' | 'confirmStop' | 'dropConnection' | 'onCommand' | 'readHistory' | 'stopRun'
+  >>
 
 type HelloMessage = Extract<ClientToManager, { t: 'hello' }>
 type RemotePeer = { readonly nodeId: string; readonly name: string }
 type PushGitState = (conn: ClientConn, session?: string | null) => Promise<void>
 
-function sendWelcomeRefusal(ctx: ManagerContext, link: Link<Wire>, refuse: string): void {
+function sendWelcomeRefusal(ctx: CommandsAdmissionContext, link: Link<Wire>, refuse: string): void {
   if (link.closed) return
   link.send({
     t: 'welcome',
@@ -46,7 +70,7 @@ function sendWelcomeRefusal(ctx: ManagerContext, link: Link<Wire>, refuse: strin
 }
 
 async function resolveRemoteCwd(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   link: Link<Wire>,
   isRemotePeer: boolean,
   message: HelloMessage,
@@ -89,7 +113,7 @@ async function resolveRemoteCwd(
 }
 
 async function applyHelloDiagnostics(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   link: Link<Wire>,
   diagnosticsChange: DiagnosticsChange,
 ): Promise<boolean> {
@@ -111,7 +135,7 @@ async function applyHelloDiagnostics(
 }
 
 async function validateHelloModelSwitch(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   link: Link<Wire>,
   message: HelloMessage,
 ): Promise<boolean> {
@@ -161,7 +185,7 @@ async function validateHelloModelSwitch(
   }
 }
 
-function buildWelcomeNotices(ctx: ManagerContext) {
+function buildWelcomeNotices(ctx: CommandsAdmissionContext) {
   const hiddenScheduleSessions = new Set(ctx.store.schedules.unpromotedScheduleSessionIds())
   return welcomeNotices(
     ctx.store.attention.list()
@@ -174,7 +198,7 @@ function buildWelcomeNotices(ctx: ManagerContext) {
 }
 
 function finishPostWelcomeAttach(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   conn: ClientConn,
   link: Link<Wire>,
   message: HelloMessage,
@@ -221,7 +245,7 @@ function finishPostWelcomeAttach(
 }
 
 async function completeLocalOrWorkerHello(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   link: Link<Wire>,
   isRemotePeer: boolean,
   remotePeer: RemotePeer | undefined,
@@ -327,7 +351,7 @@ async function completeLocalOrWorkerHello(
 }
 
 async function dispatchAuthenticatedMessage(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   link: Link<Wire>,
   client: ClientConn,
   isRemotePeer: boolean,
@@ -383,7 +407,7 @@ async function dispatchAuthenticatedMessage(
 }
 
 function acceptLinkWith(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   pushGitState: PushGitState,
   link: Link<Wire>,
   opts?: { readonly remotePeer?: RemotePeer },
@@ -465,7 +489,7 @@ function acceptLinkWith(
 }
 
 function acceptSocketWith(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   pushGitState: PushGitState,
   socket: Socket<unknown>,
 ): void {
@@ -495,7 +519,7 @@ function acceptSocketWith(
 }
 
 export function installAdmission(
-  ctx: ManagerContext,
+  ctx: CommandsAdmissionContext,
   pushGitState: PushGitState,
 ): {
   readonly accept: (socket: Socket<unknown>) => void

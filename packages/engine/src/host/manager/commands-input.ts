@@ -1,4 +1,39 @@
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerLifecycleCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type BindIdleWatchersContext =
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'stopped'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+
+export type BroadcastGoalContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+
+export type AcceptSessionInputContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'scheduler'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'pushRuns'>>
+
+export type WatchInputConsumptionContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'scheduler'>>
+
+export type CommandsInputContext =
+  & BindIdleWatchersContext
+  & AcceptSessionInputContext
+  & WatchInputConsumptionContext
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaboration' | 'collaborationInputs'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver' | 'liveOf' | 'spawn'>>
+  & Readonly<Pick<ManagerLifecycleCapabilities, 'startMember'>>
 import type { Executor } from '../executor-control.ts'
 import type { ClientConn } from '../connections.ts'
 import type { AgentModelConfig, Command, InputSubmit } from '@magic/protocol'
@@ -11,7 +46,7 @@ import { readNotes } from '../memory.ts'
  * 其余监听者由 `connections.bind` 自动落入只读观察，确保实时收到本轮事件）。
  */
 export function bindIdleWatchers(
-  ctx: ManagerContext,
+  ctx: BindIdleWatchersContext,
   session: string,
   executor: Executor,
   exclude?: ClientConn,
@@ -41,7 +76,7 @@ export function bindIdleWatchers(
   }
 }
 
-export function broadcastGoal(ctx: ManagerContext, session: string, at: number, goal = ctx.store.goal.getGoal(session), sender?: ClientConn) {
+export function broadcastGoal(ctx: BroadcastGoalContext, session: string, at: number, goal = ctx.store.goal.getGoal(session), sender?: ClientConn) {
   const message = { t: 'ev', gen: null, event: { id: 0, turn: null, at, session, kind: 'goal.changed', data: { goal } } } as const
   if (sender && !sender.link.closed) sender.link.send(message)
   for (const conn of ctx.connections.clients.values()) {
@@ -49,7 +84,7 @@ export function broadcastGoal(ctx: ManagerContext, session: string, at: number, 
   }
 }
 
-export function acceptSessionInput(ctx: ManagerContext, target: string | { session: string; workspace?: string; model?: AgentModelConfig }, command: InputSubmit, promoteAt: 'accept' | 'consume' = 'accept') {
+export function acceptSessionInput(ctx: AcceptSessionInputContext, target: string | { session: string; workspace?: string; model?: AgentModelConfig }, command: InputSubmit, promoteAt: 'accept' | 'consume' = 'accept') {
   const { store, now } = ctx
   const session = typeof target === 'string' ? target : target.session
   const ref = command.ref ?? crypto.randomUUID()
@@ -72,7 +107,7 @@ export function acceptSessionInput(ctx: ManagerContext, target: string | { sessi
 }
 
 // 战报转正随实际消费广播，终端继续或重试时也走同一条路径。
-export function watchInputConsumption(ctx: ManagerContext, target: Executor, session: string, ref: string, resolve?: (error?: string) => void) {
+export function watchInputConsumption(ctx: WatchInputConsumptionContext, target: Executor, session: string, ref: string, resolve?: (error?: string) => void) {
   const report = ctx.scheduler?.isScheduleTurn(target) ? ctx.scheduler : undefined
   if ((!resolve && !report) || target.companionInputs?.has(ref)) return
   const pending = target.companionInputs ??= new Map<string, (error?: string) => void>()
@@ -83,7 +118,7 @@ export function watchInputConsumption(ctx: ManagerContext, target: Executor, ses
   })
 }
 
-export function installInputCommands(ctx: ManagerContext): {
+export function installInputCommands(ctx: CommandsInputContext): {
   /**
    * **受理前移**（事务性发件箱）：deliver 前把输入落账。返回 `undefined`
    * ＝ 已拒（回执已发，容量），调用方直接返回。

@@ -9,7 +9,16 @@
 
 import type { ScheduleRecord } from '@magic/protocol'
 import { computeNextRunAt, evaluateTriggerRecovery, nextTimerDelayMs } from '../../data/index.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerExecutorsSlice,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type SchedulerTimerContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'storeClosed'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster' | 'mobilePush'>>
 import type { SchedulerBroadcaster } from './scheduler-broadcast.ts'
 import { normalizeScheduleWorkspace } from './scheduler-prompt.ts'
 import type { ScheduleQueue } from './scheduler-queue.ts'
@@ -23,7 +32,7 @@ export type ScheduleTimer = {
 }
 
 export function createScheduleTimer(
-  ctx: ManagerContext,
+  ctx: SchedulerTimerContext,
   state: SchedulerRuntimeState,
   config: SchedulerConfig,
   broadcaster: SchedulerBroadcaster,

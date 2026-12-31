@@ -2,9 +2,24 @@
 import type { CollaborationCommand } from '@magic/protocol'
 import { createWorkEnvironment } from '../../state/work-environment.ts'
 import type { ClientConn } from '../connections.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
 
-function ensureCollaborationEnvironment(ctx: ManagerContext, conn: ClientConn, session: string): void {
+export type CommandsCollaborationContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'options' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'closingEnvironments' | 'connections' | 'environments' | 'sessions'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaboration' | 'collaborationInputs'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'collaborationEvent' | 'viewingSelfGuard'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'environmentFor'>>
+
+function ensureCollaborationEnvironment(ctx: CommandsCollaborationContext, conn: ClientConn, session: string): void {
   const existingEnv = ctx.environmentFor(session)
   const effectiveEnv =
     conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
@@ -32,7 +47,7 @@ function ensureCollaborationEnvironment(ctx: ManagerContext, conn: ClientConn, s
 }
 
 export async function collaborationCommand(
-  ctx: ManagerContext,
+  ctx: CommandsCollaborationContext,
   conn: ClientConn,
   command: CollaborationCommand,
 ): Promise<void> {

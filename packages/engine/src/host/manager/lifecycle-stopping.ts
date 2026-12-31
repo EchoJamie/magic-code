@@ -1,10 +1,21 @@
 /**
- * **停止编排**——runStops 装配、停止标记、engine 整体停止/收尾的
- * 分治件。从 `lifecycle.ts` 搬移，行为不变；执行者生命周期与帧分发留在 `lifecycle.ts`。
- * 依赖同走 `ManagerContext`（与 `installLifecycle` 同形）。
+ * 停止编排——runStops 装配、停止标记、engine 整体停止与资源收尾。
  */
 import { BuiltinHookViolationError, type HookContext } from '@magic/agent-core'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerLifecycleCapabilities,
+  ManagerMcpSlice,
+  ManagerNativeConfigSlice,
+  ManagerPlacementCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+  ManagerTimersSlice,
+} from './context.ts'
 import type { EngineHookPointMap } from './hooks.ts'
 import type { Executor } from '../executor-control.ts'
 import type { RunRecord } from '../facts.ts'
@@ -33,7 +44,28 @@ function formatStoppingError(error: unknown): string {
   }
 }
 
-export function installStopping(ctx: ManagerContext): {
+export type StoppingContext =
+  & Readonly<Pick<
+    ManagerRuntimeDepsSlice,
+    'now' | 'options' | 'paths' | 'diagnosticLog' | 'identity' | 'hooks' | 'stopGraceMs' | 'stopKillMs' | 'server' | 'store'
+  >>
+  & Readonly<Pick<ManagerConnectionsSlice, 'environments' | 'closingEnvironments' | 'connections' | 'compactions' | 'btw'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors' | 'lastRuns' | 'settle'>>
+  & Readonly<Pick<ManagerMcpSlice, 'mcpHost'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaboration'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster' | 'router' | 'remoteWorks' | 'gateway' | 'unsubscribeCluster' | 'closeNetworkWatch'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native' | 'closeConfigWatch'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'settledRuns'>>
+  & Readonly<Pick<ManagerTimersSlice, 'probe' | 'pushTimer' | 'saveTimer'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'pushRuns' | 'saveRuns'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver' | 'liveOf' | 'releaseEnvironments'>>
+  & Readonly<Pick<ManagerLifecycleCapabilities, 'reportStop'>>
+  & Pick<ManagerExecutorsSlice, 'stopped' | 'storeClosed'>
+  & Pick<ManagerStoppingSlice, 'runStops' | 'shutdownInFlight' | 'admissionClosed'>
+  & Pick<ManagerTimersSlice, 'reconcileTimer'>
+  & Pick<ManagerLifecycleCapabilities, 'markStopping' | 'afterEnd' | 'stop' | 'beginStop' | 'shutdown'>
+
+export function installStopping(ctx: StoppingContext): {
   readonly markStopping: (executor: Executor, why: string) => void
   readonly afterEnd: (run: RunRecord) => void
   readonly stop: (why: string) => void

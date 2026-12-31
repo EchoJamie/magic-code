@@ -2,10 +2,33 @@ import type { AttentionItem, BackgroundView, CollaborationView, Command, KernelE
 import { noticeKey } from '../notices.ts'
 import { readSessionDisplayHistory } from '@magic/agent-core'
 import type { ClientConn } from '../connections.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerNativeConfigSlice,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type NoticesContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections' | 'sessions'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors' | 'lastRuns' | 'stopped' | 'storeClosed'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaboration' | 'questionRequests'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster' | 'mobilePush'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'stopContent'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver' | 'liveOf'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'terminalClients'>>
+  & ManagerNoticesCapabilities
 
 /** 提醒、后台视图与协作事件——只读现有事实，不另立状态。 */
-export function installNotices(ctx: ManagerContext): void {
+export function installNotices(ctx: NoticesContext): void {
   const { now, store, executors, lastRuns, connections, sessions } = ctx
   const { workRoot, isArchived, canArchive } = sessions
 

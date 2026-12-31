@@ -21,8 +21,30 @@ import type { RunRecord } from '../facts.ts'
 import { FALLBACK_WORKSPACE_ISOLATION, normalizeCodingInjection } from '../../coding-defaults.ts'
 import { existsSync } from 'node:fs'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
-import { installStopping } from './lifecycle-stopping.ts'
-import type { ManagerContext } from './context.ts'
+import { installStopping, type StoppingContext } from './lifecycle-stopping.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerLifecycleCapabilities,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type LifecycleContext =
+  & StoppingContext
+  & Readonly<Pick<ManagerConnectionsSlice, 'sessions'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'control'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaborationInputs' | 'questionRequests' | 'scheduler'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'stopReports' | 'stopGenerations' | 'stopContent' | 'collaborationStopVersions'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'clearTurnNotice' | 'notify' | 'notifyStop' | 'publishBackground'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'bindEnvironment' | 'spawn'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'cancelQuestion' | 'clearSessionQuestion'>>
+  & Pick<ManagerExecutorsSlice, 'worktree'>
+  & Pick<ManagerStoppingSlice, 'nextStopRequest' | 'nextStopGeneration'>
+  & ManagerLifecycleCapabilities
 
 const COLLABORATION_STOP_VERSIONS_LIMIT = 500
 
@@ -36,7 +58,7 @@ function formatModelErrorReason(data: EventDataOf['model.error']): string {
 }
 
 /** 执行者交接、停止等待与最终收摊。 */
-export function installLifecycle(ctx: ManagerContext): void {
+export function installLifecycle(ctx: LifecycleContext): void {
   const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, questionRequests, collaborationInputs, hooks } = ctx
   const { clients } = connections
   const { workRoot, isArchived } = sessions

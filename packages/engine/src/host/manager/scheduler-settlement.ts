@@ -10,7 +10,20 @@
 import type { KernelEvent, ScheduleRunFinalOutcome } from '@magic/protocol'
 import { canAutoConsume } from '../../data/index.ts'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type SchedulerSettlementContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'storeClosed'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster' | 'mobilePush'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
 import type { SchedulerBroadcaster } from './scheduler-broadcast.ts'
 import { clipText } from './scheduler-prompt.ts'
 import type { ActiveScheduleRun, SchedulerConfig, SchedulerRuntimeState } from './scheduler-types.ts'
@@ -41,7 +54,7 @@ export type ScheduleSettlement = {
 }
 
 export function createScheduleSettlement(
-  ctx: ManagerContext,
+  ctx: SchedulerSettlementContext,
   state: SchedulerRuntimeState,
   config: SchedulerConfig,
   broadcaster: SchedulerBroadcaster,

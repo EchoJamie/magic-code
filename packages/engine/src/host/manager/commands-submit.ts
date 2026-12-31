@@ -5,10 +5,40 @@ import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send } from '../executor-control.ts'
 import { refresh } from '../facts.ts'
 import { readNotes } from '../memory.ts'
-import { retireIdleReadonlyBtwExecutors } from './commands-btw.ts'
-import { bindIdleWatchers } from './commands-input.ts'
-import { isUnusedPrewarm, stopPrewarmed } from './commands-prewarm.ts'
-import type { ManagerContext } from './context.ts'
+import { retireIdleReadonlyBtwExecutors, type RetireBtwContext } from './commands-btw.ts'
+import { bindIdleWatchers, type BindIdleWatchersContext } from './commands-input.ts'
+import { isUnusedPrewarm, stopPrewarmed, type StopPrewarmedContext } from './commands-prewarm.ts'
+import type {
+  ManagerExecutorsSlice,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type PrepareSubmittedInputContext = Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+
+export type DispatchAcceptedSubmitContext =
+  & BindIdleWatchersContext
+  & StopPrewarmedContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'control'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'stopGenerations'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'clearTurnNotice'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver' | 'liveOf' | 'spawn'>>
+  & Pick<ManagerStoppingSlice, 'nextStopGeneration'>
+
+export type ResumeIdleSelectedSessionContext =
+  & BindIdleWatchersContext
+  & RetireBtwContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'lastRuns'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver' | 'liveOf' | 'spawn'>>
+
+export type CommandsSubmitContext =
+  & PrepareSubmittedInputContext
+  & DispatchAcceptedSubmitContext
+  & ResumeIdleSelectedSessionContext
 
 export type AcceptInputFn = (
   conn: ClientConn,
@@ -16,7 +46,7 @@ export type AcceptInputFn = (
 ) => { readonly command: Command; readonly session: string } | undefined
 
 export async function prepareSubmittedInput(
-  ctx: ManagerContext,
+  ctx: PrepareSubmittedInputContext,
   conn: ClientConn,
   session: string | null,
   command: Command,
@@ -71,7 +101,7 @@ export async function prepareSubmittedInput(
 }
 
 export async function dispatchAcceptedSubmit(
-  ctx: ManagerContext,
+  ctx: DispatchAcceptedSubmitContext,
   conn: ClientConn,
   accepted: { readonly command: Command; readonly session: string },
   bindToConn: boolean,
@@ -176,7 +206,7 @@ export async function dispatchAcceptedSubmit(
 }
 
 export function resumeIdleSelectedSession(
-  ctx: ManagerContext,
+  ctx: ResumeIdleSelectedSessionContext,
   conn: ClientConn,
   session: string,
   command: Command,
