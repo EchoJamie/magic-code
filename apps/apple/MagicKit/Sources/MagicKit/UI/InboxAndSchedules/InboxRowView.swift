@@ -39,7 +39,7 @@ public struct InboxRowView: View {
                 }
                 Text(title).fontWeight(.medium).foregroundStyle(unread ? style.primary : style.secondary)
                 Spacer(minLength: 0)
-                Text(Date(timeIntervalSince1970: at / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                MagicRelativeTimeText(date: Date(timeIntervalSince1970: at / 1000))
                     .foregroundStyle(style.muted).fixedSize()
             }
             HStack {

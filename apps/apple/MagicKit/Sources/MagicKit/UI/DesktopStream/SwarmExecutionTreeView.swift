@@ -113,12 +113,12 @@ public struct SwarmExecutionTreeView: View {
                 Group {
                     if let elapsed = member?.elapsedMs {
                         if let since = member?.activeSince {
-                            Text(Date(timeIntervalSince1970: (since - elapsed) / 1000), style: .timer)
+                            MagicElapsedTimerText(since: Date(timeIntervalSince1970: (since - elapsed) / 1000))
                         } else {
                             Text(Duration.milliseconds(elapsed).formatted(.time(pattern: .minuteSecond)))
                         }
                     } else if root && state == .running {
-                        Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
+                        MagicElapsedTimerText(since: Date(timeIntervalSince1970: work.since / 1000))
                     }
                 }
                 .font(.system(size: 12, design: .monospaced)).monospacedDigit()

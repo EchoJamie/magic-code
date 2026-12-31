@@ -258,8 +258,13 @@ private enum MagicCommand: String {
 private struct WindowContent<Content: View>: View {
     let model: AppModel
     let content: Content
+    @State private var windowVisible = false
+
     var body: some View {
-        content.background(InitialContentFocus().frame(width: 0, height: 0))
+        content
+            .background(InitialContentFocus().frame(width: 0, height: 0))
+            .background(WindowVisibilityObserver { windowVisible = $0 }.frame(width: 0, height: 0))
+            .environment(\.magicWindowVisible, windowVisible)
             .ignoresSafeArea()
             .defaultAppStorage(model.defaults)
             .magicAppearance(theme: model.theme, language: model.language)

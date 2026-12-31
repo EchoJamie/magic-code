@@ -1383,8 +1383,8 @@ describe('协作通知路由、/goal 全生命周期与跨端上下文元数据�
       'native.welcome',
     )
     const proj = await waitUntil(
-      () => nativeFrames.find((f): f is Extract<NativeResponse, { t: 'native.projection' }> =>
-        f.t === 'native.projection' && f.projection.works.some(w => w.session === rootId && w.gen !== null)),
+      () => nativeFrames.find((f): f is Extract<NativeResponse, { t: 'native.welcome' | 'native.projection' }> =>
+        (f.t === 'native.welcome' || f.t === 'native.projection') && f.projection.works.some(w => w.session === rootId && w.gen !== null)),
       'collab work gen',
     )
     const collabGen = proj.projection.works.find(w => w.session === rootId)!.gen!

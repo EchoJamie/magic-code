@@ -104,7 +104,7 @@ struct WorkbenchSessions: View {
         .onChange(of: state.source) { _, source in if source != nil { swarm = false } }
         .onChange(of: swarm) { _, value in if !value { state.inspector = false } }
         .onChange(of: state.inspector && hasSwarm) { _, value in if value { swarm = true } }
-        .projectionTask(store, query: catalog) { await refresh() }
+        .projectionTask(store, query: catalog, observing: { store.projection?.sessionCatalogSignal }) { await refresh() }
         .task(id: target.flatMap { store.connected && store.work($0) == nil ? [$0, selected.map(key)] : nil }) {
             await inspect()
         }
@@ -207,7 +207,7 @@ struct WorkbenchSessions: View {
                 }
                 Spacer()
                 if let work, work.state == .running {
-                    Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
+                    MagicElapsedTimerText(since: Date(timeIntervalSince1970: work.since / 1000))
                         .foregroundStyle(style.muted).fixedSize()
                 }
                 if let row {
@@ -302,7 +302,7 @@ struct WorkbenchSessions: View {
                         .frame(width: 6, height: 6)
                     Text(row.displayTitle(lang, work: store.work(id))).fontWeight(.medium)
                     Spacer(minLength: 0)
-                    Text(Date(timeIntervalSince1970: row.at / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                    MagicRelativeTimeText(date: Date(timeIntervalSince1970: row.at / 1000))
                         .font(.system(size: 11)).foregroundStyle(style.muted).fixedSize()
                 }
                 if branch != nil || row.model != nil {
