@@ -13,7 +13,7 @@ struct MobileRoot: View {
         GeometryReader { proxy in
             let wide = sizeClass == .regular && proxy.size.width >= 768
             Group {
-                if model.invite == nil {
+                if model.activeEngine == nil {
                     MobilePairingSection(model: model)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .overlay(alignment: .topTrailing) {
@@ -25,7 +25,7 @@ struct MobileRoot: View {
                 } else if wide {
                     NavigationSplitView(columnVisibility: .constant(.all)) {
                         MobileNavigationDrawer(model: model)
-                            .id(model.invite?.nodeId)
+                            .id(model.activeNodeId)
                             .navigationSplitViewColumnWidth(min: 250, ideal: 260, max: 280)
                             .toolbar(.hidden, for: .navigationBar)
                     } detail: {
@@ -50,6 +50,7 @@ struct MobileRoot: View {
                             Color.black.opacity(0.45).ignoresSafeArea()
                                 .onTapGesture { model.drawer = false }
                             MobileNavigationDrawer(model: model)
+                                .id(model.activeNodeId)
                                 .safeAreaInset(edge: .bottom, spacing: 0) { MobileNotice(model: model) }
                                 .frame(width: 300).transition(.move(edge: .leading))
                         }
@@ -73,7 +74,15 @@ struct MobileRoot: View {
             }
         }
         .font(.system(size: 15)).background(style.bg)
-        .sheet(item: $model.sheet) { page in
+        .sheet(isPresented: $model.addingEngine, onDismiss: { model.preselectedNearbyHost = nil }) {
+            AddEngineSheet(model: model, initialHost: model.preselectedNearbyHost)
+        }
+        .sheet(item: $model.sheet, onDismiss: {
+            if model.pendingAddEngine {
+                model.pendingAddEngine = false
+                model.addingEngine = true
+            }
+        }) { page in
             NavigationStack {
                 Group {
                     switch page {
@@ -135,7 +144,7 @@ struct MobileNotice: View {
                         .frame(minWidth: 44, minHeight: 44).fixedSize()
                 }.padding(.horizontal, 12)
             }
-            if let invite = model.invite, !model.store.connected, model.sheet != .settings {
+            if model.activeEngine != nil, !model.store.connected, model.sheet != .settings {
                 HStack {
                     if model.store.connecting {
                         ProgressView().controlSize(.small)
@@ -143,11 +152,11 @@ struct MobileNotice: View {
                     } else if model.store.pairingRejected {
                         Text(lang("设备授权已失效", "Device access revoked"))
                         Spacer()
-                        Button(lang("重新配对", "Pair Again")) { model.present(.settings) }
+                        Button(lang("重新配对", "Pair Again")) { model.openAddEngine() }
                     } else {
-                        Text(lang("引擎离线", "Engine offline"))
+                        Text(lang("引擎离线 · 离线缓存", "Engine offline · Cached"))
                         Spacer()
-                        Button(lang("重新连接", "Reconnect")) { model.store.connect(invite: invite) }
+                        Button(lang("重新连接", "Reconnect")) { model.connectActiveEngine() }
                     }
                 }.foregroundStyle(style.secondary).frame(minHeight: 44).padding(.horizontal, 12)
             }

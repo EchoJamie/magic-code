@@ -16,18 +16,16 @@ import MagicKit
                 .preferredColorScheme(appearance.scheme)
                 .environmentObject(push)
                 .task {
-                    do {
-                        model.invite = try PairingKeychain.load()
-                        if let invite = model.invite { model.store.connect(invite: invite) }
-                    } catch { model.store.error = error.localizedDescription }
+                    await model.loadInitialEngines()
+                    model.startNetworkMonitor()
                 }
                 .task(id: scenePhase == .active && model.store.connected ? model.invite : nil) {
                     if scenePhase == .active && model.store.connected { await push.sync(store: model.store) }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, let invite = model.invite {
+                    if phase == .active, model.activeEngine != nil {
                         if model.store.connected { Task { await model.store.refresh() } }
-                        else if !model.store.pairingRejected && !model.store.connecting { model.store.connect(invite: invite) }
+                        else if !model.store.pairingRejected && !model.store.connecting { model.connectActiveEngine() }
                     }
                 }
                 .onChange(of: push.url, initial: true) { _, url in

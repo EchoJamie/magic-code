@@ -1,4 +1,5 @@
 import MagicKit
+import Network
 import SwiftUI
 
 enum MobileLink: Equatable {
@@ -49,16 +50,52 @@ enum Artifact: Identifiable {
 }
 
 @Observable @MainActor final class MobileModel {
-    enum Pairing: Equatable {
-        case confirm(CompanionInvite)
-        case connecting(CompanionInvite)
-        case failed(CompanionInvite)
-        case rejected
+    @MainActor private struct EngineUIState {
+        var session: DesktopTarget?
+        var openedReport: CompanionReport?
+        var workspace: CompanionWorkspace?
+        var schedule: DesktopTarget?
+        var draft: MobileDraft
+        var drafts: [DesktopTarget: MobileDraft] = [:]
+        var unsent: [DesktopTarget?: MobileDraft] = [:]
+        var collapsedProjects = Set<DesktopTarget>()
+        var searchResults = [NativeSession]()
+        var selectedResult: NativeSession?
+        var inspected: NativeWork?
     }
 
     let store = CompanionStore()
-    var invite: CompanionInvite?
-    var pairing: Pairing?
+    @ObservationIgnored private let offlineCache: OfflineCacheStore?
+    @ObservationIgnored private let loadCatalog: () throws -> PairedEngineCatalog
+    @ObservationIgnored private let saveCatalog: (PairedEngineCatalog) throws -> Void
+    @ObservationIgnored private let resolver: BonjourEngineResolver?
+    @ObservationIgnored private var uiStates: [String: EngineUIState] = [:]
+    @ObservationIgnored private var switchTask: Task<Void, Never>?
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var lastPathSignature: String?
+    @ObservationIgnored private let monitorQueue = DispatchQueue(label: "com.magiccode.mobile-network-monitor")
+
+    var engines: [PairedEngine] = []
+    var activeNodeId: String?
+    var activeEngine: PairedEngine? {
+        engines.first { $0.nodeId == activeNodeId } ?? engines.first
+    }
+    var invite: CompanionInvite? {
+        get { activeEngine?.invite }
+        set {
+            guard let newValue else {
+                if let active = activeEngine { removeEngine(active.nodeId) }
+                return
+            }
+            var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
+            catalog.upsert(PairedEngine(invite: newValue), makeActive: true)
+            engines = catalog.engines
+            activeNodeId = catalog.activeNodeId
+        }
+    }
+    var addingEngine = false
+    var pendingAddEngine = false
+    var preselectedNearbyHost: DiscoveredNearbyHost?
     var sheet: MobileSheet?
     var drawer = false
     var collapsedProjects = Set<DesktopTarget>()
@@ -118,6 +155,296 @@ enum Artifact: Identifiable {
     var pending: [NativeWork] { store.needsAttention }
     var hasFault: Bool { (store.projection?.scheduleSummary?.faultedCount ?? 0) > 0 }
     var unreadCount: Int { Int(store.projection?.scheduleSummary?.unreadCount ?? 0) + pending.count }
+
+    init(offlineCache: OfflineCacheStore? = OfflineCacheStore(),
+         loadCatalog: @escaping () throws -> PairedEngineCatalog = PairingKeychain.loadCatalog,
+         saveCatalog: @escaping (PairedEngineCatalog) throws -> Void = PairingKeychain.saveCatalog,
+         resolver: BonjourEngineResolver? = BonjourEngineResolver()) {
+        self.offlineCache = offlineCache
+        self.loadCatalog = loadCatalog
+        self.saveCatalog = saveCatalog
+        self.resolver = resolver
+        store.offlineCache = offlineCache
+        store.onEndpointResolved = { [weak self] nodeId, endpoint, name in
+            Task { @MainActor [weak self] in
+                self?.handleEndpointResolved(nodeId: nodeId, endpoint: endpoint, name: name)
+            }
+        }
+    }
+
+    isolated deinit {
+        pathMonitor?.cancel()
+        switchTask?.cancel()
+        expiry?.cancel()
+    }
+
+    func loadInitialEngines() async {
+        do {
+            let catalog = try loadCatalog()
+            engines = catalog.engines
+            activeNodeId = catalog.activeNodeId ?? catalog.engines.first?.nodeId
+        } catch {
+            store.error = error.localizedDescription
+            return
+        }
+        guard let active = activeEngine else { return }
+        activeNodeId = active.nodeId
+        let targetId = active.nodeId
+        await store.hydrateOfflineCache(for: targetId)
+        guard activeNodeId == targetId else { return }
+        connectActiveEngine()
+    }
+
+    func connectActiveEngine() {
+        guard let active = activeEngine else { return }
+        store.connect(engine: active, resolver: resolver)
+    }
+
+    func switchEngine(to nodeId: String) {
+        guard let targetId = prepareEngineSwitch(to: nodeId) else { return }
+        switchTask = Task {
+            await store.hydrateOfflineCache(for: targetId)
+            guard !Task.isCancelled, self.activeNodeId == targetId else { return }
+            self.connectActiveEngine()
+        }
+    }
+
+    func switchEngineNow(to nodeId: String) async {
+        guard let targetId = prepareEngineSwitch(to: nodeId) else { return }
+        await store.hydrateOfflineCache(for: targetId)
+        guard activeNodeId == targetId else { return }
+        connectActiveEngine()
+    }
+
+    func openAddEngine(preselected: DiscoveredNearbyHost? = nil) {
+        preselectedNearbyHost = preselected
+        drawer = false
+        if sheet != nil {
+            pendingAddEngine = true
+            sheet = nil
+        } else {
+            addingEngine = true
+        }
+    }
+
+    func addOrUpdateEngineThrowing(_ engine: PairedEngine, alreadyConnected: Bool = false) throws {
+        let previousNodeId = activeEngine?.nodeId
+        var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
+        catalog.upsert(engine, makeActive: true)
+        try saveCatalog(catalog)
+        if let previousNodeId, previousNodeId != engine.nodeId {
+            saveUIState(for: previousNodeId)
+        }
+        engines = catalog.engines
+        activeNodeId = catalog.activeNodeId
+        if previousNodeId != engine.nodeId {
+            switchTask?.cancel()
+            switchTask = nil
+            clearTransientState()
+            restoreUIState(for: engine.nodeId)
+        }
+        if !alreadyConnected {
+            let targetId = engine.nodeId
+            switchTask = Task {
+                await store.hydrateOfflineCache(for: targetId)
+                guard !Task.isCancelled, self.activeNodeId == targetId else { return }
+                self.connectActiveEngine()
+            }
+        }
+    }
+
+    func addOrUpdateEngine(_ engine: PairedEngine, alreadyConnected: Bool = false) {
+        do {
+            try addOrUpdateEngineThrowing(engine, alreadyConnected: alreadyConnected)
+        } catch {
+            store.error = error.localizedDescription
+        }
+    }
+
+    func removeEngine(_ nodeId: String) {
+        guard performRemoveEngine(nodeId, startNext: true) != nil else { return }
+        if let offlineCache {
+            Task { await offlineCache.removeGateway(nodeId) }
+        }
+    }
+
+    func removeEngineNow(_ nodeId: String) async {
+        guard let removedActive = performRemoveEngine(nodeId, startNext: false) else { return }
+        if let offlineCache {
+            await offlineCache.removeGateway(nodeId)
+        }
+        if removedActive, let active = activeEngine {
+            let targetId = active.nodeId
+            await store.hydrateOfflineCache(for: targetId)
+            guard activeNodeId == targetId else { return }
+            connectActiveEngine()
+        }
+    }
+
+    func startNetworkMonitor() {
+        guard pathMonitor == nil else { return }
+        lastPathSignature = nil
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces
+                .map { "\($0.type):\($0.name)" }
+                .sorted()
+                .joined(separator: ",")
+            let signature = "\(path.status)|\(interfaces)|\(path.isExpensive)|\(path.isConstrained)"
+            let satisfied = (path.status == .satisfied)
+            Task { @MainActor [weak self] in
+                guard let self, self.pathMonitor === monitor else { return }
+                guard let previous = self.lastPathSignature else {
+                    self.lastPathSignature = signature
+                    return
+                }
+                guard signature != previous else { return }
+                self.lastPathSignature = signature
+                guard satisfied, self.activeEngine != nil, !self.store.pairingRejected else { return }
+                if !self.store.connected {
+                    self.connectActiveEngine()
+                } else {
+                    Task { await self.store.refreshSessions() }
+                }
+            }
+        }
+        monitor.start(queue: monitorQueue)
+    }
+
+    func stopNetworkMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathSignature = nil
+    }
+
+    private func prepareEngineSwitch(to nodeId: String) -> String? {
+        if nodeId == activeNodeId {
+            drawer = false
+            return nil
+        }
+        guard let target = engines.first(where: { $0.nodeId == nodeId }) else { return nil }
+        if let previous = activeEngine?.nodeId {
+            saveUIState(for: previous)
+        }
+        var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
+        catalog.setActive(target.nodeId)
+        engines = catalog.engines
+        activeNodeId = catalog.activeNodeId
+        persistCatalog(catalog)
+        restoreUIState(for: target.nodeId)
+        drawer = false
+        clearTransientState()
+        switchTask?.cancel()
+        switchTask = nil
+        store.disconnect()
+        return target.nodeId
+    }
+
+    private func performRemoveEngine(_ nodeId: String, startNext: Bool) -> Bool? {
+        guard engines.contains(where: { $0.nodeId == nodeId }) else { return nil }
+        let removingActive = (activeEngine?.nodeId == nodeId)
+        if removingActive {
+            switchTask?.cancel()
+            switchTask = nil
+            store.forgetPairing()
+        }
+        uiStates.removeValue(forKey: nodeId)
+        var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
+        catalog.remove(nodeId: nodeId)
+        engines = catalog.engines
+        activeNodeId = catalog.activeNodeId
+        persistCatalog(catalog)
+        if removingActive {
+            clearTransientState()
+            if let next = activeEngine {
+                restoreUIState(for: next.nodeId)
+                if startNext {
+                    let targetId = next.nodeId
+                    switchTask = Task {
+                        await store.hydrateOfflineCache(for: targetId)
+                        guard !Task.isCancelled, self.activeNodeId == targetId else { return }
+                        self.connectActiveEngine()
+                    }
+                }
+            } else {
+                sheet = nil
+                resetCurrentUIState()
+            }
+        }
+        return removingActive
+    }
+
+    private func handleEndpointResolved(nodeId: String, endpoint: String, name: String?) {
+        var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
+        guard catalog.engines.contains(where: { $0.nodeId == nodeId }) else { return }
+        catalog.updateEndpoint(nodeId: nodeId, primary: endpoint, name: name,
+                               connectedAt: Date.now.timeIntervalSince1970 * 1000)
+        engines = catalog.engines
+        activeNodeId = catalog.activeNodeId
+        persistCatalog(catalog)
+    }
+
+    private func persistCatalog(_ catalog: PairedEngineCatalog) {
+        do { try saveCatalog(catalog) }
+        catch { store.error = error.localizedDescription }
+    }
+
+    private func saveUIState(for nodeId: String) {
+        uiStates[nodeId] = EngineUIState(
+            session: session,
+            openedReport: openedReport,
+            workspace: workspace,
+            schedule: schedule,
+            draft: draft,
+            drafts: drafts,
+            unsent: unsent,
+            collapsedProjects: collapsedProjects,
+            searchResults: searchResults,
+            selectedResult: selectedResult,
+            inspected: inspected
+        )
+    }
+
+    private func restoreUIState(for nodeId: String) {
+        guard let saved = uiStates[nodeId] else {
+            resetCurrentUIState()
+            return
+        }
+        session = saved.session
+        openedReport = saved.openedReport
+        workspace = saved.workspace
+        schedule = saved.schedule
+        draft = saved.draft
+        drafts = saved.drafts
+        unsent = saved.unsent
+        collapsedProjects = saved.collapsedProjects
+        searchResults = saved.searchResults
+        selectedResult = saved.selectedResult
+        inspected = saved.inspected
+    }
+
+    private func resetCurrentUIState() {
+        session = nil
+        openedReport = nil
+        workspace = nil
+        schedule = nil
+        draft = MobileDraft()
+        drafts.removeAll()
+        unsent.removeAll()
+        collapsedProjects.removeAll()
+        searchResults = []
+        selectedResult = nil
+        inspected = nil
+    }
+
+    private func clearTransientState() {
+        expiry?.cancel()
+        expiry = nil
+        undo = nil
+        linkedReport = nil
+        artifact = nil
+    }
 
     func present(_ page: MobileSheet) {
         linkedReport = nil
@@ -221,26 +548,6 @@ enum Artifact: Identifiable {
         sheet = nil
         drawer = false
         workspace = space
-    }
-
-    func beginPairing(_ code: CompanionInvite) {
-        pairing = invite?.nodeId != code.nodeId && hasDraft ? .confirm(code) : .connecting(code)
-    }
-
-    func changePairing(_ code: CompanionInvite?) {
-        pairing = nil
-        if invite?.nodeId != code?.nodeId {
-            unsent.removeAll()
-            newSession(in: nil)
-            drafts.removeAll()
-            searchResults = []
-            collapsedProjects.removeAll()
-            schedule = nil
-            expiry?.cancel()
-            undo = nil
-            if code == nil { store.forgetPairing() }
-        }
-        invite = code
     }
 
     func show(_ item: CompanionReport) {

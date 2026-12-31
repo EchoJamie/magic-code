@@ -44,11 +44,13 @@ private struct MobileInboxRows: View {
             ForEach(history.rows, id: \.key) { item in
                 Button { model.show(item) } label: { reportRow(item) }
                     .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: model.store.connected) {
                         Button(archived ? lang("恢复", "Restore") : lang("归档", "Archive"),
                                systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
                             model.archive(item, restore: archived)
-                        }.tint(style.brand)
+                        }
+                        .tint(style.brand)
+                        .disabled(!model.store.connected)
                     }
             }
             if let next = history.next {

@@ -28,7 +28,7 @@ struct MobileConversationView: View {
                         onPatch: { model.artifact = .patch($0) },
                         onLog: { model.artifact = .log($0) },
                         onArchive: { model.archive($0) })
-                        .id(session)
+                        .id("\(model.activeNodeId ?? "")\u{0}\(session.nodeId ?? "")\u{0}\(session.id)")
                         .disabled(panel != nil)
                 } else {
                     VStack(spacing: 12) {

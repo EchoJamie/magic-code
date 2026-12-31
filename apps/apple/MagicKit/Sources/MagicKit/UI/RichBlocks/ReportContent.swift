@@ -51,9 +51,23 @@ public final class ReportContent {
             hasCachedBody = true
         }
         #else
-        guard store.connected else {
+        if !store.connected {
+            if let gateway = store.activeGatewayId, let cache = store.offlineCache,
+               let cached = await cache.loadReportBody(gateway: gateway, runId: report.id, nodeId: nodeId) {
+                blocks = cached.blocks
+                hasCachedBody = true
+            } else {
+                blocks = []
+                hasCachedBody = false
+            }
             failure = nil
+            loaded = true
             return
+        }
+        if !loaded, let gateway = store.activeGatewayId, let cache = store.offlineCache,
+           let cached = await cache.loadReportBody(gateway: gateway, runId: report.id, nodeId: nodeId) {
+            blocks = cached.blocks
+            hasCachedBody = true
         }
         #endif
         failure = nil
@@ -67,6 +81,11 @@ public final class ReportContent {
             hasCachedBody = true
             #if os(macOS)
             store.viewedReports[key] = reply
+            #else
+            if let gateway = store.activeGatewayId, let cache = store.offlineCache {
+                await cache.saveReportBody(CachedReportBody(blocks: reply), gateway: gateway,
+                                           runId: report.id, nodeId: nodeId)
+            }
             #endif
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }

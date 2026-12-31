@@ -1,4 +1,5 @@
 @testable import MagicKit
+import Network
 import XCTest
 
 @MainActor final class NavigationTests: XCTestCase {
@@ -87,8 +88,31 @@ import XCTest
         XCTAssertNil(model.title(.en))
     }
 
-    func testSwitchingConversationsRecoversDraftByNodeAndClearsOnUnpair() {
-        let model = MobileModel()
+    private final class CatalogBox {
+        var catalog: PairedEngineCatalog
+        var saves = 0
+        init(_ catalog: PairedEngineCatalog = PairedEngineCatalog()) {
+            self.catalog = catalog
+        }
+    }
+
+    private func makeModel(initial: PairedEngineCatalog = PairedEngineCatalog(),
+                           offlineCache: OfflineCacheStore? = nil) -> (MobileModel, CatalogBox) {
+        let box = CatalogBox(initial)
+        let model = MobileModel(
+            offlineCache: offlineCache,
+            loadCatalog: { box.catalog },
+            saveCatalog: {
+                box.catalog = $0
+                box.saves += 1
+            },
+            resolver: nil
+        )
+        return (model, box)
+    }
+
+    func testSwitchingConversationsRecoversDraftByNodeAndClearsOnUnpair() async {
+        let (model, _) = makeModel()
         model.invite = CompanionInvite(nodeId: "host", endpoint: "localhost", token: "fake")
         let first = DesktopTarget("same", nodeId: "first")
         let second = DesktopTarget("same", nodeId: "second")
@@ -102,7 +126,7 @@ import XCTest
         XCTAssertEqual(model.draft.text, "unsent")
         XCTAssertEqual(model.draft.attachments, [.capability(.goal)])
         model.open(second)
-        model.changePairing(nil)
+        await model.removeEngineNow("host")
         XCTAssertFalse(model.hasDraft)
         model.open(first)
         XCTAssertTrue(model.draft.isEmpty)
@@ -391,36 +415,34 @@ import XCTest
         XCTAssertNil(request.input.model)
     }
 
-    func testPairingRetryUsesCurrentDraftAndPreservesItOnSameNode() {
-        let model = MobileModel()
-        let phone = CompanionInvite(nodeId: "mac", endpoint: "mac.local", token: "original")
-        let other = CompanionInvite(nodeId: "mini", endpoint: "mini.local", token: "other")
-        model.invite = phone
-        model.beginPairing(other)
-        XCTAssertEqual(model.pairing, .connecting(other))
-        model.pairing = .failed(other)
+    func testRepairingPreservesDraftAcrossEnginesAndUpdatesToken() async {
+        let (model, box) = makeModel()
+        defer { model.store.disconnect() }
+        let phone = CompanionInvite(nodeId: "mac", endpoint: "127.0.0.1:1", token: "original")
+        let other = CompanionInvite(nodeId: "mini", endpoint: "127.0.0.1:2", token: "other")
+        model.addOrUpdateEngine(PairedEngine(invite: phone, name: "Mac"), alreadyConnected: true)
         model.draft.text = "unsent"
-        model.beginPairing(other)
-        XCTAssertEqual(model.pairing, .confirm(other))
-        let replacement = CompanionInvite(nodeId: "mac", endpoint: "mac.local", token: "new")
-        model.beginPairing(replacement)
-        XCTAssertEqual(model.pairing, .connecting(replacement))
-        model.changePairing(replacement)
-        XCTAssertNil(model.pairing)
+        model.addOrUpdateEngine(PairedEngine(invite: other, name: "Mini"), alreadyConnected: true)
+        XCTAssertEqual(model.engines.map(\.nodeId), ["mac", "mini"])
+        XCTAssertEqual(model.activeNodeId, "mini")
+        XCTAssertTrue(model.draft.text.isEmpty)
+        await model.switchEngineNow(to: "mac")
         XCTAssertEqual(model.draft.text, "unsent")
+        let replacement = CompanionInvite(nodeId: "mac", endpoint: "127.0.0.1:1", token: "new")
+        model.addOrUpdateEngine(PairedEngine(invite: replacement, name: "Mac"), alreadyConnected: true)
+        XCTAssertEqual(model.draft.text, "unsent")
+        XCTAssertEqual(box.catalog.engines.count, 2)
+        XCTAssertEqual(box.catalog.engines.first { $0.nodeId == "mac" }?.token, "new")
     }
 
     func testFeedbackSurvivesPeerReconnectUntilTheQuestionIsResolved() {
-        let model = MobileModel()
+        let (model, _) = makeModel()
         model.invite = .init(nodeId: "gateway", endpoint: "gateway.local", token: "fake")
         var question = ChoiceInputQuestion(requestId: "decision", session: "chat", title: "Review",
             summary: [], approveLabel: "Continue", feedbackLabel: "Adjust", nodeId: "mini")
         model.store.feedback.entries[question.feedbackKey] = ""
         XCTAssertFalse(model.hasDraft)
         model.store.feedback.entries[question.feedbackKey] = "Keep the changes"
-        let other = CompanionInvite(nodeId: "other", endpoint: "other.local", token: "fake")
-        model.beginPairing(other)
-        XCTAssertEqual(model.pairing, .confirm(other))
 
         var snapshot = NativeProjection(serviceInstance: "engine", revision: 1, accepting: true, works: [],
             cluster: .init(nodeId: "gateway", listen: .init(enabled: true, host: "localhost", port: 1234),
@@ -441,16 +463,222 @@ import XCTest
         XCTAssertFalse(model.hasDraft)
     }
 
-    func testRemovingPairingClearsConversationAndDraft() {
-        let model = MobileModel()
+    func testRemovingPairingClearsConversationAndDraft() async {
+        let (model, _) = makeModel()
         model.invite = CompanionInvite(nodeId: "node", endpoint: "localhost", token: "fake")
         model.open(.init("chat", nodeId: "node"))
         model.draft.text = "Draft"
-        model.changePairing(nil)
+        await model.removeEngineNow("node")
         XCTAssertNil(model.session)
         XCTAssertNil(model.title(.en))
         XCTAssertTrue(model.draft.text.isEmpty)
         XCTAssertFalse(model.store.connected)
+        XCTAssertNil(model.activeEngine)
+    }
+
+    func testOpenAddEngineDefersWhenSheetIsPresented() {
+        let (model, _) = makeModel()
+        let host = DiscoveredNearbyHost(
+            serviceName: "Studio",
+            hostName: "Studio",
+            nodeId: "studio",
+            listenPort: 47471,
+            endpoint: .service(name: "Studio", type: NEARBY_PAIRING_SERVICE_TYPE, domain: "local.", interface: nil)
+        )
+
+        model.openAddEngine(preselected: host)
+        XCTAssertTrue(model.addingEngine)
+        XCTAssertFalse(model.pendingAddEngine)
+        XCTAssertEqual(model.preselectedNearbyHost?.nodeId, "studio")
+        XCTAssertFalse(model.drawer)
+
+        model.addingEngine = false
+        model.preselectedNearbyHost = nil
+        model.drawer = true
+        model.present(.inbox)
+        model.openAddEngine(preselected: host)
+        XCTAssertNil(model.sheet)
+        XCTAssertTrue(model.pendingAddEngine)
+        XCTAssertFalse(model.addingEngine)
+        XCTAssertEqual(model.preselectedNearbyHost?.nodeId, "studio")
+        XCTAssertFalse(model.drawer)
+    }
+
+    func testAddOrUpdateEngineThrowingLeavesStateUnchangedOnSaveFailure() {
+        struct SaveFailure: Error {}
+        var catalog = PairedEngineCatalog()
+        var failSave = false
+        let model = MobileModel(
+            offlineCache: nil,
+            loadCatalog: { catalog },
+            saveCatalog: { updated in
+                if failSave { throw SaveFailure() }
+                catalog = updated
+            },
+            resolver: nil
+        )
+        let engineA = PairedEngine(nodeId: "A", name: "Studio", token: "tok-a", endpoint: "127.0.0.1:1")
+        let engineB = PairedEngine(nodeId: "B", name: "Laptop", token: "tok-b", endpoint: "127.0.0.1:2")
+        XCTAssertNoThrow(try model.addOrUpdateEngineThrowing(engineA, alreadyConnected: true))
+        let sessionA = DesktopTarget("sess-a", nodeId: "A")
+        model.open(sessionA)
+        model.draft.text = "Keep"
+
+        failSave = true
+        XCTAssertThrowsError(try model.addOrUpdateEngineThrowing(engineB, alreadyConnected: true))
+        XCTAssertEqual(model.engines.map(\.nodeId), ["A"])
+        XCTAssertEqual(model.activeNodeId, "A")
+        XCTAssertEqual(model.session, sessionA)
+        XCTAssertEqual(model.draft.text, "Keep")
+
+        let repairedA = PairedEngine(nodeId: "A", name: "Studio", token: "tok-new", endpoint: "127.0.0.1:9")
+        XCTAssertThrowsError(try model.addOrUpdateEngineThrowing(repairedA, alreadyConnected: true))
+        XCTAssertEqual(model.activeEngine?.token, "tok-a")
+        XCTAssertEqual(model.activeEngine?.endpoint, "127.0.0.1:1")
+    }
+
+    func testAddingSecondEngineKeepsFirstAndIsolatesPerEngineDraftsAndSessions() async {
+        let (model, box) = makeModel()
+        defer { model.store.disconnect() }
+        let engineA = PairedEngine(nodeId: "A", name: "Studio", token: "tok-a", endpoint: "127.0.0.1:1")
+        let engineB = PairedEngine(nodeId: "B", name: "Laptop", token: "tok-b", endpoint: "127.0.0.1:2")
+        model.addOrUpdateEngine(engineA, alreadyConnected: true)
+        let sessionA = DesktopTarget("sess-a", nodeId: "A")
+        let collapsedA = DesktopTarget("/repo-a", nodeId: "A")
+        model.open(sessionA)
+        model.draft.text = "Draft on A"
+        model.collapsedProjects.insert(collapsedA)
+
+        model.addOrUpdateEngine(engineB, alreadyConnected: true)
+        XCTAssertEqual(model.engines.map(\.nodeId), ["A", "B"])
+        XCTAssertEqual(model.activeNodeId, "B")
+        XCTAssertNil(model.session)
+        XCTAssertTrue(model.draft.text.isEmpty)
+        XCTAssertTrue(model.collapsedProjects.isEmpty)
+
+        let sessionB = DesktopTarget("sess-b", nodeId: "B")
+        model.open(sessionB)
+        model.draft.text = "Draft on B"
+
+        await model.switchEngineNow(to: "A")
+        XCTAssertEqual(model.activeNodeId, "A")
+        XCTAssertEqual(model.session, sessionA)
+        XCTAssertEqual(model.draft.text, "Draft on A")
+        XCTAssertEqual(model.collapsedProjects, [collapsedA])
+        XCTAssertEqual(box.catalog.activeNodeId, "A")
+        XCTAssertEqual(box.catalog.engines.count, 2)
+
+        await model.switchEngineNow(to: "B")
+        XCTAssertEqual(model.activeNodeId, "B")
+        XCTAssertEqual(model.session, sessionB)
+        XCTAssertEqual(model.draft.text, "Draft on B")
+        XCTAssertTrue(model.collapsedProjects.isEmpty)
+        XCTAssertEqual(box.catalog.activeNodeId, "B")
+    }
+
+    func testRepairingSameNodeUpdatesTokenAndEndpointWithoutDuplicates() {
+        let (model, box) = makeModel()
+        let initial = PairedEngine(nodeId: "A", name: "Studio", token: "old-token", endpoint: "10.0.0.1:8080")
+        model.addOrUpdateEngine(initial, alreadyConnected: true)
+        let sessionA = DesktopTarget("sess-a", nodeId: "A")
+        model.open(sessionA)
+        model.draft.text = "Keep me"
+
+        let updated = PairedEngine(nodeId: "A", name: "Studio Pro", token: "new-token", endpoint: "10.0.0.2:8080")
+        model.addOrUpdateEngine(updated, alreadyConnected: true)
+
+        XCTAssertEqual(model.engines.count, 1)
+        XCTAssertEqual(model.activeEngine?.nodeId, "A")
+        XCTAssertEqual(model.activeEngine?.name, "Studio Pro")
+        XCTAssertEqual(model.activeEngine?.token, "new-token")
+        XCTAssertEqual(model.activeEngine?.endpoint, "10.0.0.2:8080")
+        XCTAssertEqual(model.activeEngine?.fallbackEndpoints, ["10.0.0.1:8080"])
+        XCTAssertEqual(model.session, sessionA)
+        XCTAssertEqual(model.draft.text, "Keep me")
+        XCTAssertEqual(box.catalog.engines.count, 1)
+    }
+
+    func testRemovingActiveEngineSwitchesToRemainingAndClearsOfflineCache() async {
+        let tempRoot = FileManager.default.temporaryDirectory.appending(path: "magic-mobile-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let cache = OfflineCacheStore(root: tempRoot)
+        let sessionA = NativeSession(archived: false, canArchive: true, terminalOpen: false, id: "a1", at: 1, state: .idle)
+        let sessionB = NativeSession(archived: false, canArchive: true, terminalOpen: false, id: "b1", at: 2, state: .idle)
+        await cache.saveSnapshot(CachedGatewaySnapshot(sessions: [sessionA]), gateway: "A")
+        await cache.saveSnapshot(CachedGatewaySnapshot(sessions: [sessionB]), gateway: "B")
+
+        let (model, box) = makeModel(offlineCache: cache)
+        defer { model.store.disconnect() }
+        model.addOrUpdateEngine(PairedEngine(nodeId: "A", name: "A", token: "t1", endpoint: "127.0.0.1:1"), alreadyConnected: true)
+        model.draft.text = "Draft A"
+        model.addOrUpdateEngine(PairedEngine(nodeId: "B", name: "B", token: "t2", endpoint: "127.0.0.1:2"), alreadyConnected: true)
+        model.draft.text = "Draft B"
+
+        model.present(.settings)
+        await model.removeEngineNow("B")
+        XCTAssertEqual(model.sheet, .settings)
+        XCTAssertEqual(model.engines.map(\.nodeId), ["A"])
+        XCTAssertEqual(model.activeNodeId, "A")
+        XCTAssertEqual(model.activeEngine?.nodeId, "A")
+        XCTAssertEqual(model.draft.text, "Draft A")
+        XCTAssertEqual(model.store.sessions.map(\.id), ["a1"])
+        let removedB = await cache.loadSnapshot(gateway: "B")
+        let keptA = await cache.loadSnapshot(gateway: "A")
+        XCTAssertNil(removedB)
+        XCTAssertNotNil(keptA)
+        XCTAssertEqual(box.catalog.engines.map(\.nodeId), ["A"])
+
+        await model.removeEngineNow("A")
+        XCTAssertTrue(model.engines.isEmpty)
+        XCTAssertNil(model.activeEngine)
+        XCTAssertNil(model.activeNodeId)
+        XCTAssertNil(model.sheet)
+        XCTAssertNil(model.session)
+        XCTAssertFalse(model.hasDraft)
+        let removedA = await cache.loadSnapshot(gateway: "A")
+        XCTAssertNil(removedA)
+        XCTAssertTrue(box.catalog.engines.isEmpty)
+    }
+
+    func testSwitchingEnginesWhileDisconnectedHydratesOfflineCacheImmediately() async {
+        let tempRoot = FileManager.default.temporaryDirectory.appending(path: "magic-mobile-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let cache = OfflineCacheStore(root: tempRoot)
+        let sessionA = NativeSession(archived: false, canArchive: true, terminalOpen: false, id: "a-cached", at: 10, state: .idle)
+        let sessionB = NativeSession(archived: false, canArchive: true, terminalOpen: false, id: "b-cached", at: 20, state: .idle)
+        let workspaceB = CompanionWorkspace(path: "/b", label: "B", source: .recent, nodeId: "B", nodeName: "B")
+        let scheduleB = CompanionSchedule(id: "sched-b", title: "Nightly", workspace: "/b", prompt: "Run",
+                                          trigger: .interval(.init(everyMs: 3_600_000)), status: .active,
+                                          consecutiveFailures: 0, nextRunAt: nil, lastRunAt: nil,
+                                          lastRunOutcome: nil, lastRunSummary: nil, createdAt: 0, updatedAt: 0,
+                                          nodeId: "B", nodeName: "B")
+        let peerB = ClusterPeerStatus(nodeId: "peer-b", name: "Mini", paired: true, state: .online, enabled: true)
+        await cache.saveSnapshot(CachedGatewaySnapshot(sessions: [sessionA]), gateway: "A")
+        await cache.saveSnapshot(
+            CachedGatewaySnapshot(sessions: [sessionB], workspaces: [workspaceB], schedules: [scheduleB], peers: [peerB]),
+            gateway: "B"
+        )
+
+        let initialCatalog = PairedEngineCatalog(
+            activeNodeId: "A",
+            engines: [
+                PairedEngine(nodeId: "A", name: "A", token: "ta", endpoint: "127.0.0.1:1"),
+                PairedEngine(nodeId: "B", name: "B", token: "tb", endpoint: "127.0.0.1:2")
+            ]
+        )
+        let (model, _) = makeModel(initial: initialCatalog, offlineCache: cache)
+        defer { model.store.disconnect() }
+
+        await model.loadInitialEngines()
+        XCTAssertFalse(model.store.connected)
+        XCTAssertEqual(model.store.sessions.map(\.id), ["a-cached"])
+
+        await model.switchEngineNow(to: "B")
+        XCTAssertFalse(model.store.connected)
+        XCTAssertEqual(model.store.sessions.map(\.id), ["b-cached"])
+        XCTAssertEqual(model.store.workspaces.map(\.path), ["/b"])
+        XCTAssertEqual(model.store.schedules.map(\.id), ["sched-b"])
+        XCTAssertEqual(model.store.cachedPeers.map(\.nodeId), ["peer-b"])
     }
 
     func testPlanHistoryOpensReportOutsideTheInboxPageAndPromotionKeepsTheThread() {

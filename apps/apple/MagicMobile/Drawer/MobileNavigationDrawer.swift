@@ -6,37 +6,66 @@ struct MobileNavigationDrawer: View {
     @State private var query = ""
     @State private var search = DrawerContent.Search.ready
 
+    private var engineStatus: DrawerContent.EngineStatus {
+        if model.store.connected { .online }
+        else if model.store.connecting { .connecting }
+        else if model.store.pairingRejected { .rejected }
+        else { .offline }
+    }
+
     var body: some View {
-        DrawerContent(query: $query, collapsed: $model.collapsedProjects, search: search,
-                      rows: query.isEmpty ? model.store.sessions : model.searchResults,
-                      selected: model.session, count: model.unreadCount, urgent: !model.pending.isEmpty,
-                      faulted: model.hasFault, select: { model.open($0) }, show: model.present)
-            .onDisappear { model.searchResults = [] }
-            .onChange(of: query) {
-                model.searchResults = []
-                search = query.isEmpty ? .ready : .loading
+        DrawerContent(
+            query: $query,
+            collapsed: $model.collapsedProjects,
+            search: search,
+            rows: query.isEmpty ? model.store.sessions : model.searchResults,
+            selected: model.session,
+            count: model.unreadCount,
+            urgent: !model.pending.isEmpty,
+            faulted: model.hasFault,
+            engines: model.engines,
+            activeEngine: model.activeEngine,
+            engineStatus: engineStatus,
+            switchEngine: { model.switchEngine(to: $0) },
+            addEngine: {
+                model.drawer = false
+                model.preselectedNearbyHost = nil
+                model.addingEngine = true
+            },
+            select: { model.open($0) },
+            show: model.present
+        )
+        .onDisappear { model.searchResults = [] }
+        .onChange(of: query) {
+            model.searchResults = []
+            search = query.isEmpty ? .ready : (model.store.connected ? .loading : .failed)
+        }
+        .projectionTask(model.store, query: query) {
+            guard !query.isEmpty else { await model.store.refreshSessions(); return }
+            guard model.store.connected else {
+                search = .failed
+                return
             }
-            .projectionTask(model.store, query: query) {
-                guard !query.isEmpty else { await model.store.refreshSessions(); return }
-                do {
-                    let response = try await model.store.call(.nativeSessions(.init(request: UUID().uuidString, search: query)))
-                    if case .nativeSessionsResult(let page) = response, !Task.isCancelled {
-                        model.searchResults = page.sessions ?? []
-                        search = page.error == nil ? .ready : .failed
-                        if let error = page.error { model.store.error = error }
-                    }
-                } catch {
-                    if !Task.isCancelled {
-                        search = .failed
-                        model.store.error = error.localizedDescription
-                    }
+            do {
+                let response = try await model.store.call(.nativeSessions(.init(request: UUID().uuidString, search: query)))
+                if case .nativeSessionsResult(let page) = response, !Task.isCancelled {
+                    model.searchResults = page.sessions ?? []
+                    search = page.error == nil ? .ready : .failed
+                    if let error = page.error { model.store.error = error }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    search = .failed
+                    model.store.error = error.localizedDescription
                 }
             }
+        }
     }
 }
 
 struct DrawerContent: View {
     enum Search { case loading, ready, failed }
+    enum EngineStatus: Equatable { case online, connecting, rejected, offline }
 
     @Binding var query: String
     @Binding var collapsed: Set<DesktopTarget>
@@ -46,6 +75,11 @@ struct DrawerContent: View {
     let count: Int
     let urgent: Bool
     let faulted: Bool
+    var engines: [PairedEngine] = []
+    var activeEngine: PairedEngine? = nil
+    var engineStatus: EngineStatus = .offline
+    var switchEngine: (String) -> Void = { _ in }
+    var addEngine: () -> Void = {}
     let select: (DesktopTarget) -> Void
     let show: (MobileSheet) -> Void
     @Environment(\.magicStyle) private var style
@@ -53,6 +87,10 @@ struct DrawerContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let active = activeEngine {
+                engineHeader(active)
+                divider
+            }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(style.muted)
                 let prompt = lang("搜索对话…", "Search conversations…")
@@ -107,6 +145,64 @@ struct DrawerContent: View {
         .font(.system(size: 13.5, weight: .medium)).buttonStyle(.plain)
         .frame(maxHeight: .infinity).background(style.sidebar)
         .overlay(alignment: .trailing) { style.hairline.frame(width: 0.5).ignoresSafeArea() }
+    }
+
+    private func engineHeader(_ active: PairedEngine) -> some View {
+        let displayName = active.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? active.endpoint : active.name
+        let statusColor: Color = switch engineStatus {
+        case .online: style.ok
+        case .connecting: style.brand
+        case .rejected: style.warn
+        case .offline: style.subtle
+        }
+        let statusText: String = switch engineStatus {
+        case .online: lang("在线", "Online")
+        case .connecting: lang("连接中…", "Connecting…")
+        case .rejected: lang("授权失效", "Access revoked")
+        case .offline: lang("离线缓存", "Cached offline")
+        }
+        return Menu {
+            ForEach(engines) { engine in
+                let label = engine.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? engine.endpoint : engine.name
+                Button { switchEngine(engine.nodeId) } label: {
+                    if engine.nodeId == active.nodeId {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+            Divider()
+            Button(action: addEngine) {
+                Label(lang("添加引擎…", "Add Engine…"), systemImage: "plus.circle")
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Circle().fill(statusColor).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(style.primary)
+                        .lineLimit(1)
+                    Text(statusText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(engineStatus == .rejected ? style.warn : style.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(style.muted)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(lang("切换引擎，当前 \(displayName)，\(statusText)",
+                                 "Switch engine, current \(displayName), \(statusText)"))
     }
 
     private var divider: some View { style.hairline.frame(height: 0.5) }

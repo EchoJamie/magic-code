@@ -160,7 +160,7 @@ private struct MobileTranscriptStream: View {
                     if hasContent {
                         MobileConversationContent(store: store, history: history, work: work,
                             onPatch: onPatch, onLog: onLog,
-                            onEarlier: visible ? { await read(older: $0) } : nil,
+                            onEarlier: visible && store.connected ? { await read(older: $0) } : nil,
                             revealProgress: { proxy.scrollTo("progress") })
                     }
                     if history.failure?.before == nil { retry }
@@ -170,8 +170,22 @@ private struct MobileTranscriptStream: View {
                 .defaultScrollAnchor(.top, for: .alignment)
                 .scrollDismissesKeyboard(.interactively)
                 .overlay {
-                    if !hasContent && history.failure == nil && store.connected {
-                        ProgressView().controlSize(.small)
+                    if !hasContent && history.failure == nil {
+                        if store.connected {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            VStack(spacing: 10) {
+                                Image(systemName: "wifi.slash")
+                                    .font(.system(size: 24))
+                                    .foregroundStyle(style.muted)
+                                Text(lang("离线状态 · 该对话尚未在本地缓存，连上引擎后自动加载",
+                                          "Offline · This conversation isn’t cached locally yet. Connect to load it."))
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(style.muted)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .padding(.horizontal, 28)
+                        }
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -203,6 +217,10 @@ private struct MobileTranscriptStream: View {
             if let id, let identity = store.identity {
                 store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: nodeId, ids: [id])))
             }
+        }
+        .task(id: [store.activeGatewayId, nodeId, session]) {
+            await history.hydrate(store: store, session: session, nodeId: nodeId)
+            if let choice = history.modelChoice { onModelChoice(choice) }
         }
         .projectionTask(store, live: true, query: visible) {
             guard visible, let projection = store.projection else { return }

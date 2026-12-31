@@ -81,8 +81,14 @@ public final class CompanionStore {
 
     @ObservationIgnored public var onDisconnect: (() -> Void)?
     @ObservationIgnored public var onProjection: ((NativeProjection) -> Void)?
+    @ObservationIgnored public var onEndpointResolved: ((String, String, String?) -> Void)?
+    public var offlineCache: OfflineCacheStore?
+    public private(set) var cachedPeers: [ClusterPeerStatus] = []
+    public private(set) var activeGatewayId: String?
     private var transport: CompanionTransport?
-    public var connecting: Bool { transport != nil && !connected }
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private var liveDataFlags: Set<String> = []
+    public var connecting: Bool { (transport != nil || probeTask != nil) && !connected }
     public private(set) var pairingRejected = false
     public private(set) var cacheSource: String?
     @ObservationIgnored private var welcome: CheckedContinuation<Void, Error>?
@@ -209,6 +215,196 @@ public final class CompanionStore {
         }
     }
 
+    public func pair(engine: PairedEngine, save: (PairedEngine) throws -> Void) async throws -> PairedEngine {
+        let candidates = engine.candidateEndpoints
+        guard !candidates.isEmpty else { throw URLError(.badURL) }
+        var lastError: Error?
+        for endpoint in candidates {
+            try Task.checkCancellation()
+            do {
+                let invite = CompanionInvite(nodeId: engine.nodeId, endpoint: endpoint, token: engine.token)
+                let (link, welcome) = try await Self.openWithTimeout(invite: invite)
+                do {
+                    try Task.checkCancellation()
+                    let updated = PairedEngine(
+                        nodeId: engine.nodeId,
+                        name: engine.name,
+                        token: engine.token,
+                        endpoint: endpoint,
+                        fallbackEndpoints: candidates.filter { $0 != endpoint },
+                        serviceName: engine.serviceName,
+                        lastConnectedAt: Date.now.timeIntervalSince1970 * 1000
+                    )
+                    try save(updated)
+                    connect(link, source: updated.nodeId, remote: true, established: welcome)
+                    return updated
+                } catch {
+                    link.close()
+                    throw error
+                }
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                if (error as? URLError)?.code == .userAuthenticationRequired { throw error }
+                lastError = error
+            }
+        }
+        throw lastError ?? URLError(.cannotConnectToHost)
+    }
+
+    public func hydrateOfflineCache(for gatewayId: String) async {
+        activeGatewayId = gatewayId
+        if cacheSource != gatewayId { selectSource(gatewayId, remote: true) }
+        guard let cache = offlineCache,
+              let snapshot = await cache.loadSnapshot(gateway: gatewayId),
+              activeGatewayId == gatewayId else { return }
+        if !liveDataFlags.contains("sessions") && !snapshot.sessions.isEmpty {
+            sessions = snapshot.sessions
+        }
+        if !liveDataFlags.contains("workspaces") && !snapshot.workspaces.isEmpty {
+            workspaces = snapshot.workspaces
+        }
+        if !liveDataFlags.contains("schedules") && !snapshot.schedules.isEmpty {
+            schedules = snapshot.schedules
+        }
+        if !liveDataFlags.contains("peers") && !snapshot.peers.isEmpty {
+            cachedPeers = snapshot.peers
+        }
+    }
+
+    private enum ProbeEvent: Sendable {
+        case connected(endpoint: String, transport: CompanionTransport, welcome: CompanionResponseNativeWelcome)
+        case authRejected
+        case primaryFailed(Error)
+        case failed(Error)
+        case fallbackTimer
+        case resolved(String)
+    }
+
+    public func connect(engine: PairedEngine, resolver: BonjourEngineResolver? = nil) {
+        probeTask?.cancel()
+        probeTask = nil
+        disconnect()
+        activeGatewayId = engine.nodeId
+        selectSource(engine.nodeId, remote: true)
+        pairingRejected = false
+        notice.clear()
+
+        let candidates = engine.candidateEndpoints
+        guard let primary = candidates.first else {
+            error = URLError(.badURL).localizedDescription
+            onDisconnect?()
+            return
+        }
+        let fallbacks = Array(candidates.dropFirst())
+        let nodeId = engine.nodeId
+        let token = engine.token
+
+        probeTask = Task { [weak self] in
+            var winner: (String, CompanionTransport, CompanionResponseNativeWelcome)?
+            var authRejected = false
+            var lastError: Error?
+
+            await withTaskGroup(of: ProbeEvent.self) { group in
+                var tried = Set<String>()
+                var launchedFallbacks = false
+
+                func launchProbe(_ endpoint: String, isPrimary: Bool) {
+                    guard tried.insert(endpoint).inserted else { return }
+                    let timeout: Double = isPrimary ? 6 : 4
+                    group.addTask {
+                        do {
+                            let invite = CompanionInvite(nodeId: nodeId, endpoint: endpoint, token: token)
+                            let (link, welcome) = try await Self.openWithTimeout(invite: invite, seconds: timeout)
+                            if Task.isCancelled {
+                                link.close()
+                                return .failed(CancellationError())
+                            }
+                            return .connected(endpoint: endpoint, transport: link, welcome: welcome)
+                        } catch {
+                            if (error as? URLError)?.code == .userAuthenticationRequired {
+                                return .authRejected
+                            }
+                            return isPrimary ? .primaryFailed(error) : .failed(error)
+                        }
+                    }
+                }
+
+                func launchFallbackWave() {
+                    guard !launchedFallbacks else { return }
+                    launchedFallbacks = true
+                    for fallback in fallbacks {
+                        launchProbe(fallback, isPrimary: false)
+                    }
+                    if let resolver {
+                        group.addTask {
+                            guard let endpoint = await resolver.resolveEndpoint(forNodeId: nodeId, timeout: .seconds(3)),
+                                  !Task.isCancelled else {
+                                return .failed(CancellationError())
+                            }
+                            return .resolved(endpoint)
+                        }
+                    }
+                }
+
+                launchProbe(primary, isPrimary: true)
+                if !fallbacks.isEmpty || resolver != nil {
+                    group.addTask {
+                        try? await Task.sleep(for: .milliseconds(1200))
+                        return .fallbackTimer
+                    }
+                }
+
+                while let event = await group.next() {
+                    switch event {
+                    case .connected(let endpoint, let link, let welcome):
+                        if winner == nil && !authRejected && !Task.isCancelled {
+                            winner = (endpoint, link, welcome)
+                            group.cancelAll()
+                        } else {
+                            link.close()
+                        }
+                    case .authRejected:
+                        if !authRejected && winner == nil && !Task.isCancelled {
+                            authRejected = true
+                            group.cancelAll()
+                        }
+                    case .fallbackTimer:
+                        if winner == nil && !authRejected && !Task.isCancelled {
+                            launchFallbackWave()
+                        }
+                    case .primaryFailed(let err):
+                        if !(err is CancellationError) { lastError = err }
+                        if winner == nil && !authRejected && !Task.isCancelled {
+                            launchFallbackWave()
+                        }
+                    case .failed(let err):
+                        if !(err is CancellationError) { lastError = err }
+                    case .resolved(let endpoint):
+                        if winner == nil && !authRejected && !Task.isCancelled && !endpoint.isEmpty {
+                            launchProbe(endpoint, isPrimary: false)
+                        }
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, let self else {
+                winner?.1.close()
+                return
+            }
+            self.probeTask = nil
+            if let (endpoint, link, welcome) = winner {
+                self.onEndpointResolved?(nodeId, endpoint, nil)
+                self.connect(link, source: nodeId, remote: true, established: welcome)
+            } else if authRejected {
+                self.pairingRejected = true
+                self.onDisconnect?()
+            } else {
+                self.error = (lastError ?? URLError(.cannotConnectToHost)).localizedDescription
+                self.onDisconnect?()
+            }
+        }
+    }
+
     public func connect(invite: CompanionInvite) {
         do { connect(try CompanionTransport(invite: invite), source: invite.nodeId, remote: true) }
         catch { self.error = error.localizedDescription }
@@ -234,6 +430,8 @@ public final class CompanionStore {
         if !isRemote { return }
         #endif
         disconnect()
+        activeGatewayId = nil
+        cachedPeers = []
         selectSource(nil)
         error = nil
     }
@@ -243,6 +441,8 @@ public final class CompanionStore {
         if remote { pairedDrafts.select(source) }
         // 切换入口保留本机战报；直连机器的目录和会话不跨入口复用。
         guard source != cacheSource else { return }
+        liveDataFlags.removeAll()
+        cachedPeers = []
         sessions = []
         schedules = []
         scheduleNote = nil
@@ -258,6 +458,41 @@ public final class CompanionStore {
         cacheSource = source
     }
 
+    nonisolated private static func openWithTimeout(
+        invite: CompanionInvite, seconds: Double = 8
+    ) async throws -> (CompanionTransport, CompanionResponseNativeWelcome) {
+        let link = try CompanionTransport(invite: invite)
+        do {
+            return try await withThrowingTaskGroup(of: (CompanionTransport, CompanionResponseNativeWelcome).self) { group in
+                group.addTask {
+                    let welcome = try await withTaskCancellationHandler {
+                        try await link.openInvite()
+                    } onCancel: {
+                        link.close()
+                    }
+                    return (link, welcome)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(seconds))
+                    throw URLError(.timedOut)
+                }
+                guard let first = try await group.next() else {
+                    throw URLError(.networkConnectionLost)
+                }
+                group.cancelAll()
+                return first
+            }
+        } catch {
+            link.close()
+            throw error
+        }
+    }
+
+    private func persistSnapshot(_ mutate: @escaping @Sendable (inout CachedGatewaySnapshot) -> Void) {
+        guard isRemote, let gateway = activeGatewayId, let cache = offlineCache else { return }
+        Task { await cache.updateSnapshot(gateway: gateway, mutate: mutate) }
+    }
+
     private func handshakeTimeout(_ link: CompanionTransport) -> Task<Void, Never> {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
@@ -270,6 +505,7 @@ public final class CompanionStore {
     private func connect(_ link: CompanionTransport, source: String, remote: Bool, established: CompanionResponseNativeWelcome? = nil) {
         disconnect()
         notice.clear()
+        activeGatewayId = remote ? source : nil
         selectSource(source, remote: remote)
         transport = link
         if let established {
@@ -286,6 +522,8 @@ public final class CompanionStore {
     }
 
     public func disconnect() {
+        probeTask?.cancel()
+        probeTask = nil
         welcome?.resume(throwing: CancellationError())
         welcome = nil
         handshake?.cancel()
@@ -424,6 +662,11 @@ public final class CompanionStore {
         let previous = projection
         let sourceChanged = previous?.directoryNodes != value.directoryNodes
         projection = value
+        if let peers = value.cluster?.peers {
+            cachedPeers = peers
+            liveDataFlags.insert("peers")
+            persistSnapshot { $0.peers = peers }
+        }
         if !feedback.entries.isEmpty { reconcileFeedback(with: value) }
         onProjection?(value)
         #if os(macOS)
@@ -459,16 +702,19 @@ public final class CompanionStore {
     }
 
     public func refreshSchedules() async {
-        guard connected else { return }
+        guard let transport, connected else { return }
         do {
             let result = try await rpc(.companionSchedule(.init(request: UUID().uuidString, command: .scheduleList(.init()))))
-            try Task.checkCancellation()
-            schedules = result.schedules ?? []
+            guard !Task.isCancelled, self.transport === transport else { return }
+            let rows = result.schedules ?? []
+            schedules = rows
             scheduleNote = result.note
+            liveDataFlags.insert("schedules")
+            persistSnapshot { $0.schedules = rows }
             #if os(macOS)
             onSchedules?(schedules)
             #endif
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { if !Task.isCancelled && self.transport === transport { self.error = error.localizedDescription } }
     }
 
     public func refreshSessions() async {
@@ -477,7 +723,11 @@ public final class CompanionStore {
             let page = try await call(.nativeSessions(.init(request: UUID().uuidString)))
             guard !Task.isCancelled, self.transport === transport else { return }
             if case .nativeSessionsResult(let result) = page {
-                if let rows = result.sessions { sessions = rows }
+                if let rows = result.sessions {
+                    sessions = rows
+                    liveDataFlags.insert("sessions")
+                    persistSnapshot { $0.sessions = rows }
+                }
                 if let failure = result.error { error = failure }
             }
         } catch {
@@ -490,8 +740,11 @@ public final class CompanionStore {
         do {
             let roots = try await rpc(.companionWorkspaceList(.init(request: UUID().uuidString)))
             guard !Task.isCancelled, self.transport === transport else { return }
-            workspaces = roots.workspaces ?? []
+            let rows = roots.workspaces ?? []
+            workspaces = rows
             workspaceNote = roots.note
+            liveDataFlags.insert("workspaces")
+            persistSnapshot { $0.workspaces = rows }
         } catch {
             if !Task.isCancelled && self.transport === transport { workspaceNote = error.localizedDescription }
         }
