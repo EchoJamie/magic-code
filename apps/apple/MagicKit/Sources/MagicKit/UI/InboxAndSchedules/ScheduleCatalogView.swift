@@ -23,11 +23,34 @@ import SwiftUI
 
     public init() {}
 
+    public func hydrate(_ store: CompanionStore, plan: CompanionSchedule? = nil,
+                        status: ScheduleInboxStatus? = nil) async {
+        guard let gateway = store.activeGatewayId, let cache = store.offlineCache else { return }
+        if let plan {
+            guard let cached = await cache.loadScheduleRuns(gateway: gateway, scheduleId: plan.id, nodeId: plan.nodeId),
+                  !Task.isCancelled, rows.isEmpty else { return }
+            rows = cached
+            next = nil
+        } else if let status {
+            guard let snapshot = await cache.loadSnapshot(gateway: gateway),
+                  !Task.isCancelled, rows.isEmpty else { return }
+            switch status {
+            case .unread: rows = snapshot.unreadReports
+            case .archived: rows = snapshot.archivedReports
+            case .promoted: return
+            }
+            next = nil
+        }
+    }
+
     public func read(_ store: CompanionStore, plan: CompanionSchedule? = nil,
                      status: ScheduleInboxStatus? = nil, after: CompanionRunCursor? = nil) async {
         if status == nil && (rows.first?.scheduleId != plan?.id || rows.first?.nodeId != plan?.nodeId) {
             rows = []
             next = nil
+        }
+        if rows.isEmpty && after == nil {
+            await hydrate(store, plan: plan, status: status)
         }
         guard store.connected, plan != nil || status != nil else { return }
         do {
@@ -41,6 +64,17 @@ import SwiftUI
             }
             next = result.nextRun
             note = result.note
+            if let gateway = store.activeGatewayId, let cache = store.offlineCache {
+                if let plan {
+                    await cache.saveScheduleRuns(rows, gateway: gateway, scheduleId: plan.id, nodeId: plan.nodeId)
+                } else if let status, status == .unread || status == .archived {
+                    let snapshotRows = rows
+                    await cache.updateSnapshot(gateway: gateway) { snapshot in
+                        if status == .unread { snapshot.unreadReports = snapshotRows }
+                        else { snapshot.archivedReports = snapshotRows }
+                    }
+                }
+            }
         } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
     }
 }

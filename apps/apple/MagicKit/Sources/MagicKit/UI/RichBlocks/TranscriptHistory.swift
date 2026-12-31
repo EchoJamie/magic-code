@@ -7,7 +7,21 @@ final class TranscriptHistory {
     var before: Double?
     var failure: (message: String, before: Double?)?
     var note: String?
+    var modelChoice: ModelChoice?
     var loaded = false
+    var hydratedFromCache = false
+
+    func hydrate(store: CompanionStore, session: String, nodeId: String?) async {
+        guard !loaded, let gateway = store.activeGatewayId, let cache = store.offlineCache else { return }
+        guard let cached = await cache.loadTranscript(gateway: gateway, session: session, nodeId: nodeId) else { return }
+        guard !loaded, !Task.isCancelled else { return }
+        rows = cached.rows
+        before = cached.before
+        note = cached.note
+        modelChoice = cached.modelChoice
+        loaded = true
+        hydratedFromCache = true
+    }
 
     func unreadNoticeID(_ notice: AttentionItem?) -> String? {
         guard loaded, let notice, notice.unread else { return nil }
@@ -31,11 +45,19 @@ final class TranscriptHistory {
                 before = result.before
             } else {
                 note = result.note
-                if let choice = result.modelChoice { onModelChoice?(choice) }
+                if let choice = result.modelChoice {
+                    modelChoice = choice
+                    onModelChoice?(choice)
+                }
                 try await mergeLatest(result, earlier: page)
             }
             loaded = true
+            hydratedFromCache = false
             if let failure, failure.before == older || failure.before != before { self.failure = nil }
+            if let gateway = store.activeGatewayId, let cache = store.offlineCache {
+                let snapshot = CachedTranscript(rows: rows, before: before, note: note, modelChoice: modelChoice)
+                await cache.saveTranscript(snapshot, gateway: gateway, session: session, nodeId: nodeId)
+            }
         } catch {
             if !Task.isCancelled { failure = (error.localizedDescription, older) }
         }
