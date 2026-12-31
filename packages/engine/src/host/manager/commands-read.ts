@@ -1,13 +1,26 @@
 /**
- * **读面命令**——不碰执行器、不落写账的分发与目录/历史读面。
- *
- * 从 `commands.ts` 分治出来（命令路由 vs 读面处理）：`installCommands` 保留路由壳与
- * 写面，这一份只做「读」——纯函数与读侧 if 链整体搬移，行为不变（同一提交纪律）。
- * `installReadCommands(ctx)` 与 `installCommands(ctx)` 同形：依赖同走 `ManagerContext`。
+ * 读面命令——不碰执行器、不落写账的查询分发与目录/历史/工作区读面。
  */
 import type { Command, TurnTimingEvent } from '@magic/protocol'
 import type { ClientConn } from '../connections.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerNoticesCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type CommandsReadContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections' | 'sessions'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'worktree'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'scheduler'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'nativeSessions' | 'terminalClients'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'reconcileNotice'>>
+  & Pick<ManagerCommandsCapabilities, 'pushGitState'>
 import {
   CONTROL_DIRECTORY_LIMIT,
   CONTROL_FRAME_BUDGET_BYTES,
@@ -72,7 +85,7 @@ export const READONLY_COMMANDS = new Set([
   'btw.ask', 'btw.cancel', 'btw.close',
 ])
 
-export function installReadCommands(ctx: ManagerContext): {
+export function installReadCommands(ctx: CommandsReadContext): {
   readonly catalog: (conn: ClientConn, archived?: boolean) => Promise<void>
   readonly pushGitState: (conn: ClientConn, session?: string | null) => Promise<void>
   readonly readHistory: (conn: ClientConn, session: string) => Promise<void>

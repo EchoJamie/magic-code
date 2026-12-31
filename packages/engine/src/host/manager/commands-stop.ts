@@ -2,15 +2,45 @@
 import type { StopScope } from '@magic/protocol'
 import type { ClientConn } from '../connections.ts'
 import { refresh } from '../facts.ts'
-import { cancelUnwatchedAuth } from './commands-question.ts'
-import type { ManagerContext } from './context.ts'
+import { cancelUnwatchedAuth, type CommandsQuestionContext } from './commands-question.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCollaborationSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerLifecycleCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type ConfirmStopContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'diagnosticLog' | 'identity' | 'now'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'lastRuns'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'pushRuns' | 'saveRuns'>>
+
+export type StopRunContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'sessions'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaboration'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+  & Readonly<Pick<ManagerLifecycleCapabilities, 'reportStop'>>
+
+export type DropConnectionContext =
+  & CommandsQuestionContext
+  & Readonly<Pick<ManagerConnectionsSlice, 'btw'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'collaborationInputs'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+
+export type CommandsStopContext = ConfirmStopContext & StopRunContext & DropConnectionContext
 
 /**
  * **强制确认已停**（停止追踪语义）：unconfirmed 的退出命令——核销为已停、
  * 停止重试回收；不保证执行器已停（原命令的副作用可能仍在发生——确认框已明示）。
  */
 export function confirmStop(
-  ctx: ManagerContext,
+  ctx: ConfirmStopContext,
   conn: Pick<ClientConn, 'id' | 'link'>,
   session: string,
 ): void {
@@ -36,7 +66,7 @@ export function confirmStop(
  * - **重停**（`collaboration`/`worker`）——停止整组协作或指定单个 worker，不删未合入的 worktree。
  */
 export function stopRun(
-  ctx: ManagerContext,
+  ctx: StopRunContext,
   conn: Pick<ClientConn, 'id'>,
   session: string,
   scope: StopScope,
@@ -65,7 +95,7 @@ export function stopRun(
   )
 }
 
-export function dropConnection(ctx: ManagerContext, id: number): void {
+export function dropConnection(ctx: DropConnectionContext, id: number): void {
   ctx.btw?.dropConn(id)
   ctx.gateway?.unregisterLocalConn(id)
   ctx.connections.dropClient(id)

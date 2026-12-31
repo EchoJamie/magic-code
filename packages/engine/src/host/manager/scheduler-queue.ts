@@ -9,7 +9,16 @@
 
 import { resolve } from 'node:path'
 import type { Executor } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerExecutorsSlice,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type SchedulerQueueContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors' | 'storeClosed'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'deliver' | 'spawn'>>
 import type { SchedulerBroadcaster } from './scheduler-broadcast.ts'
 import type { ScheduleModelResolver } from './scheduler-model.ts'
 import { buildScheduledPrompt, normalizeScheduleWorkspace } from './scheduler-prompt.ts'
@@ -41,7 +50,7 @@ function normalizeWorkspaceRoots(roots: readonly string[]): readonly string[] {
 }
 
 export function createScheduleQueue(
-  ctx: ManagerContext,
+  ctx: SchedulerQueueContext,
   state: SchedulerRuntimeState,
   config: SchedulerConfig,
   modelResolver: ScheduleModelResolver,

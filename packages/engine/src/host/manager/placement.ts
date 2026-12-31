@@ -6,10 +6,36 @@ import { newRunRecord, refresh } from '../facts.ts'
 import type { ExecutorSpawned } from '../launch.ts'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import type { ClientConn } from '../connections.ts'
-import type { ManagerContext, SpawnInput } from './context.ts'
+import type {
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerLifecycleCapabilities,
+  ManagerMcpSlice,
+  ManagerNoticesCapabilities,
+  ManagerPlacementCapabilities,
+  ManagerProjectionCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+  SpawnInput,
+} from './context.ts'
+
+export type PlacementContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'paths' | 'now' | 'store' | 'diagnosticLog' | 'identity'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'environments' | 'closingEnvironments' | 'connections' | 'sessions' | 'btw'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors' | 'lastRuns' | 'control' | 'stopped'>>
+  & Readonly<Pick<ManagerMcpSlice, 'mcpHost'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops' | 'stopGenerations'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'pushRuns' | 'saveRuns'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'clearTurnNotice' | 'publishCollaboration'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'catalog' | 'pushGitState' | 'readHistory' | 'replayQuestions'>>
+  & Readonly<Pick<ManagerLifecycleCapabilities, 'onExecutorMessage' | 'retire'>>
+  & Pick<ManagerExecutorsSlice, 'nextGen'>
+  & Pick<ManagerStoppingSlice, 'nextStopGeneration'>
+  & ManagerPlacementCapabilities
 
 /** 执行者的放置、环境归属与送达；身份登记发生在发车那一刻。 */
-export function installPlacement(ctx: ManagerContext): void {
+export function installPlacement(ctx: PlacementContext): void {
   const { options, now, store, executors, lastRuns, environments, closingEnvironments, connections, sessions, diagnosticLog, identity } = ctx
   const { workRoot, isArchived } = sessions
 

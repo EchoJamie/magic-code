@@ -12,7 +12,18 @@ import { effectiveDefaultTier, loadConfig } from '../../state/index.ts'
 import { resolveManagedModelSync } from '../../state/agent-models.ts'
 import { tierForModel } from '../../state/observation.ts'
 import type { Executor } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerCommandsCapabilities,
+  ManagerExecutorsSlice,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type SchedulerModelContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'store'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'storeClosed'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'sessionEffectiveModel'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'workerEnvironment'>>
 import type { ScheduleModelResolution } from './scheduler-types.ts'
 
 const VALID_MODEL_CHOICES: readonly ModelChoice[] = ['cantrip', 'spell', 'arcane']
@@ -92,7 +103,7 @@ export type ScheduleModelResolver = {
   ) => ModelSwitchRequest
 }
 
-export function createScheduleModelResolver(ctx: ManagerContext): ScheduleModelResolver {
+export function createScheduleModelResolver(ctx: SchedulerModelContext): ScheduleModelResolver {
   const { store } = ctx
 
   function loadConfigSafe() {

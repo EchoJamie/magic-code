@@ -5,24 +5,26 @@ import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send } from '../executor-control.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
-import { installAdmission } from './commands-admission.ts'
-import { handleBtwCommand } from './commands-btw.ts'
-import { collaborationCommand } from './commands-collaboration.ts'
-import { installInputCommands } from './commands-input.ts'
-import { detachForSwitch, stopPrewarmed, switchLocalTarget } from './commands-prewarm.ts'
+import { installAdmission, type CommandsAdmissionContext } from './commands-admission.ts'
+import { handleBtwCommand, type CommandsBtwContext } from './commands-btw.ts'
+import { collaborationCommand, type CommandsCollaborationContext } from './commands-collaboration.ts'
+import { installInputCommands, type CommandsInputContext } from './commands-input.ts'
+import { detachForSwitch, stopPrewarmed, switchLocalTarget, type SwitchLocalTargetContext } from './commands-prewarm.ts'
 import {
   answerQuestion,
   cancelQuestion,
   clearSessionQuestion,
   replayQuestions,
+  type CommandsQuestionContext,
 } from './commands-question.ts'
-import { installReadCommands, READONLY_COMMANDS } from './commands-read.ts'
-import { installSettingsCommands } from './commands-settings.ts'
-import { confirmStop, dropConnection, stopRun } from './commands-stop.ts'
+import { installReadCommands, READONLY_COMMANDS, type CommandsReadContext } from './commands-read.ts'
+import { installSettingsCommands, type CommandsSettingsContext } from './commands-settings.ts'
+import { confirmStop, dropConnection, stopRun, type CommandsStopContext } from './commands-stop.ts'
 import {
   dispatchAcceptedSubmit,
   prepareSubmittedInput,
   resumeIdleSelectedSession,
+  type CommandsSubmitContext,
 } from './commands-submit.ts'
 import {
   handleCompactCommand,
@@ -32,12 +34,28 @@ import {
   handleSessionlessObservation,
   handleWorktreeLeave,
   SESSIONLESS_OBSERVATION_COMMANDS,
+  type CommandsWorkContext,
 } from './commands-work.ts'
-import type { ManagerContext } from './context.ts'
+import type { ManagerCommandsCapabilities, ManagerNoticesCapabilities } from './context.ts'
 
 export { requestCompaction } from './commands-work.ts'
 
-function rejectReadonlyCommand(ctx: ManagerContext, conn: ClientConn, command: Command): void {
+export type CommandsContext =
+  & CommandsAdmissionContext
+  & CommandsBtwContext
+  & CommandsCollaborationContext
+  & CommandsInputContext
+  & CommandsQuestionContext
+  & CommandsReadContext
+  & CommandsSettingsContext
+  & CommandsStopContext
+  & CommandsSubmitContext
+  & CommandsWorkContext
+  & SwitchLocalTargetContext
+  & Readonly<Pick<ManagerNoticesCapabilities, 'backgroundCommand'>>
+  & ManagerCommandsCapabilities
+
+function rejectReadonlyCommand(ctx: CommandsContext, conn: ClientConn, command: Command): void {
   const occupant = ctx.connections.clients.get(conn.target?.writerConn ?? -1)
   const reason = `这条会话已在别处运行（占用方：${occupant?.source ?? '另一窗口'}）——此处为只读浏览，这条操作没有发出；要接管请先停掉那一处的运行`
   conn.link.send({ t: 'line', text: reason })
@@ -59,7 +77,7 @@ function rejectReadonlyCommand(ctx: ManagerContext, conn: ClientConn, command: C
 }
 
 function rejectArchivedExecution(
-  ctx: ManagerContext,
+  ctx: CommandsContext,
   conn: ClientConn,
   session: string,
   command: Command,
@@ -93,7 +111,7 @@ function rejectArchivedExecution(
 }
 
 function appendLocalInputEvent(
-  ctx: ManagerContext,
+  ctx: CommandsContext,
   conn: ClientConn,
   command: Extract<Command, { readonly type: 'input.submit' | 'collaboration.input' }>,
 ): void {
@@ -126,7 +144,7 @@ type CommandDeps = {
 }
 
 async function handleStaleViewGuard(
-  ctx: ManagerContext,
+  ctx: CommandsContext,
   conn: ClientConn,
   gen: number | null,
   command: Command,
@@ -155,7 +173,7 @@ async function handleStaleViewGuard(
 }
 
 function handleSessionSwitchCommand(
-  ctx: ManagerContext,
+  ctx: CommandsContext,
   read: CommandDeps['read'],
   conn: ClientConn,
   command: Extract<Command, { readonly type: 'session.open' | 'session.new' }>,
@@ -182,7 +200,7 @@ function handleSessionSwitchCommand(
 }
 
 async function routeCommand(
-  ctx: ManagerContext,
+  ctx: CommandsContext,
   deps: CommandDeps,
   conn: ClientConn,
   gen: number | null,
@@ -309,7 +327,7 @@ async function routeCommand(
 }
 
 async function handleIncomingCommand(
-  ctx: ManagerContext,
+  ctx: CommandsContext,
   deps: CommandDeps,
   conn: ClientConn,
   gen: number | null,
@@ -342,7 +360,7 @@ async function handleIncomingCommand(
 }
 
 /** 客户端命令的受理、路由与回执。 */
-export function installCommands(ctx: ManagerContext): void {
+export function installCommands(ctx: CommandsContext): void {
   const workerObservationEnv = (ctx.workerEnvironment ??= createCachedLoginEnvironment())
   const read = installReadCommands(ctx)
   const settingsCommands = installSettingsCommands(ctx)

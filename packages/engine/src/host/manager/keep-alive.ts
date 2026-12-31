@@ -13,9 +13,22 @@
 import { canAutoConsume } from '../../data/index.ts'
 import type { Executor } from '../executor-control.ts'
 import { sendToExecutor as send } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+  ManagerTimersSlice,
+} from './context.ts'
 
-export function installKeepAlive(ctx: ManagerContext): void {
+export type KeepAliveContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store' | 'diagnosticLog' | 'identity' | 'hooks' | 'keepAliveMs'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections' | 'compactions' | 'btw'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors' | 'stopped' | 'storeClosed'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+  & Pick<ManagerTimersSlice, 'keepAliveSweep'>
+
+export function installKeepAlive(ctx: KeepAliveContext): void {
   const { now, store, executors, diagnosticLog, identity, hooks } = ctx
   const keepAliveMs = ctx.keepAliveMs
   /** 组键（工作根 / 会话 / 空白执行者身份）→ 从「全部空闲且无连接」那一刻起算。 */

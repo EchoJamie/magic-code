@@ -27,7 +27,29 @@ import { configStamp, loadConfig } from '../../state/index.ts'
 import { createWorkEnvironment, type WorkEnvironment } from '../../state/work-environment.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
 import type { Executor } from '../executor-control.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerMcpHost,
+  ManagerMcpSlice,
+  ManagerNativeConfigSlice,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type { ManagerMcpHost } from './context-types.ts'
+
+export type McpHostContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'now'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+  & Pick<ManagerMcpSlice, 'mcpCatalog' | 'probed'>
+  & Pick<ManagerCommandsCapabilities, 'workerEnvironment'>
 
 const RESULT_FRAME_BUDGET = WIRE_MESSAGE_BUDGET_BYTES - 64 * 1024
 const TRUNCATE_NOTICE = '\n…（结果超过单帧上限，已截断）'
@@ -39,21 +61,6 @@ export type McpHostRetryOptions = {
   readonly delayMs?: number
   readonly maxAttempts?: number
   readonly maxQueue?: number
-}
-
-export type ManagerMcpHost = {
-  catalog(): readonly McpCatalogRow[]
-  revision(): number
-  ready(): Promise<void>
-  refreshIfStale(): void
-  sync(nextServers: Readonly<Record<string, McpServerConfig>>, nextStamp?: string | null): Promise<void>
-  syncFromDiskIfChanged(): Promise<void>
-  handleExecutorCall(executor: Executor, msg: Extract<ExecutorToManager, { t: 'mcp.call' }>): void
-  handleExecutorCancel(executor: Executor, requestId: string): void
-  handleExecutorRefresh(executor: Executor): void
-  cancelExecutorCalls(executor: Executor): void
-  pushSnapshotTo(executor: Executor): void
-  shutdown(): Promise<void>
 }
 
 export type InitialMcpHostConfig = {
@@ -189,7 +196,7 @@ function configSignature(servers: Readonly<Record<string, McpServerConfig>>): st
 }
 
 export function installMcpHost(
-  ctx: ManagerContext,
+  ctx: McpHostContext,
   initial: InitialMcpHostConfig,
   retryOptions?: McpHostRetryOptions,
 ): ManagerMcpHost {

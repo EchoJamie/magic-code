@@ -4,8 +4,38 @@ import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { resumeLineText } from '../session-management.ts'
 import { buildWorkContextSnapshot, localWorkOriginOf, validateTargetWorkspace } from '../work-context.ts'
-import { cancelUnwatchedAuth } from './commands-question.ts'
-import type { ManagerContext } from './context.ts'
+import { cancelUnwatchedAuth, type CommandsQuestionContext } from './commands-question.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type IdentityWithNodeContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'identity'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster'>>
+
+export type LocalOriginContext =
+  & IdentityWithNodeContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'nodeName' | 'options'>>
+
+export type StopPrewarmedContext = Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+
+export type DetachForSwitchContext =
+  & CommandsQuestionContext
+  & StopPrewarmedContext
+  & Readonly<Pick<ManagerConnectionsSlice, 'btw'>>
+
+export type SwitchLocalTargetContext =
+  & LocalOriginContext
+  & DetachForSwitchContext
+  & Readonly<Pick<ManagerExecutorsSlice, 'stopped'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'catalog' | 'readHistory'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'retarget' | 'spawnFresh'>>
 
 export type SwitchLocalTargetInput = {
   readonly workspace?: string
@@ -15,14 +45,14 @@ export type SwitchLocalTargetInput = {
   readonly onAfterAttach?: (context: WorkContextSnapshot) => void
 }
 
-export function identityWithNode(ctx: ManagerContext) {
+export function identityWithNode(ctx: IdentityWithNodeContext) {
   return {
     ...ctx.identity,
     nodeId: ctx.identity.nodeId ?? ctx.cluster.getSelfNodeId(),
   }
 }
 
-export function stampLocalResumeOrigin(ctx: ManagerContext, resolution: ResumeResolution): ResumeResolution {
+export function stampLocalResumeOrigin(ctx: LocalOriginContext, resolution: ResumeResolution): ResumeResolution {
   const origin = localWorkOriginOf({
     identity: identityWithNode(ctx),
     nodeName: ctx.nodeName,
@@ -52,7 +82,7 @@ export function isUnusedPrewarm(executor: Executor): boolean {
   )
 }
 
-export function stopPrewarmed(ctx: ManagerContext, executor: Executor, why: string): void {
+export function stopPrewarmed(ctx: StopPrewarmedContext, executor: Executor, why: string): void {
   if (executor.run.stopping || executor.run.ended !== undefined) return
   executor.run.stopping = true
   if (executor.run.ready) {
@@ -65,7 +95,7 @@ export function stopPrewarmed(ctx: ManagerContext, executor: Executor, why: stri
   void ctx.runStops.escalateStop(executor)
 }
 
-export function detachForSwitch(ctx: ManagerContext, conn: ClientConn): void {
+export function detachForSwitch(ctx: DetachForSwitchContext, conn: ClientConn): void {
   ctx.btw?.dropConn(conn.id)
   const prevTarget = conn.target
   if (prevTarget !== undefined && isUnusedPrewarm(prevTarget)) {
@@ -83,7 +113,7 @@ export function detachForSwitch(ctx: ManagerContext, conn: ClientConn): void {
 }
 
 export async function switchLocalTarget(
-  ctx: ManagerContext,
+  ctx: SwitchLocalTargetContext,
   conn: ClientConn,
   input: SwitchLocalTargetInput,
   pushGitState: (conn: ClientConn, session?: string | null) => Promise<void>,

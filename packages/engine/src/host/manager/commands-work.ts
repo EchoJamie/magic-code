@@ -8,11 +8,38 @@ import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send } from '../executor-control.ts'
 import { memoryWorkspace } from '../memory.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
-import { retireIdleReadonlyBtwExecutors } from './commands-btw.ts'
-import { broadcastGoal as sendGoal } from './commands-input.ts'
-import { dispatchAcceptedSubmit, type AcceptInputFn } from './commands-submit.ts'
-import type { ManagerContext } from './context.ts'
+import { retireIdleReadonlyBtwExecutors, type RetireBtwContext } from './commands-btw.ts'
+import { broadcastGoal as sendGoal, type BroadcastGoalContext } from './commands-input.ts'
+import { dispatchAcceptedSubmit, type AcceptInputFn, type DispatchAcceptedSubmitContext } from './commands-submit.ts'
+import type {
+  ManagerCollaborationSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerMcpSlice,
+  ManagerNativeConfigSlice,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
 import { mutateSchedule } from './scheduler.ts'
+
+export type RequestCompactionContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'compactions' | 'connections' | 'sessions'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'control' | 'lastRuns' | 'stopped'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'liveOf' | 'spawn'>>
+
+export type CommandsWorkContext =
+  & RequestCompactionContext
+  & BroadcastGoalContext
+  & DispatchAcceptedSubmitContext
+  & RetireBtwContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'options'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'worktree'>>
+  & Readonly<Pick<ManagerMcpSlice, 'mcpCatalog' | 'mcpHost'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'scheduler'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'onCommand'>>
 
 type CompactCommand = Extract<Command, { readonly type: 'compact.request' | 'compact.query' | 'compact.cancel' }>
 type GoalCommand = Extract<Command, { readonly type: 'goal.set' | 'goal.pause' | 'goal.resume' | 'goal.stop' }>
@@ -39,7 +66,7 @@ export const SESSIONLESS_OBSERVATION_COMMANDS = new Set<Command['type']>([
 ])
 
 export function requestCompaction(
-  ctx: ManagerContext,
+  ctx: RequestCompactionContext,
   request: Extract<Command, { type: 'compact.request' }>,
   conn: Pick<ClientConn, 'cwd' | 'explicitWorkspace' | 'environment'>,
 ) {
@@ -75,7 +102,7 @@ export function requestCompaction(
 }
 
 export async function handleCompactCommand(
-  ctx: ManagerContext,
+  ctx: RequestCompactionContext & Readonly<Pick<ManagerRuntimeDepsSlice, 'now'>>,
   conn: ClientConn,
   command: CompactCommand,
 ): Promise<void> {
@@ -90,7 +117,7 @@ export async function handleCompactCommand(
 }
 
 export async function handleWorktreeLeave(
-  ctx: ManagerContext,
+  ctx: CommandsWorkContext,
   conn: ClientConn,
   command: Extract<Command, { readonly type: 'worktree.leave' }>,
 ): Promise<void> {
@@ -188,7 +215,7 @@ export async function handleWorktreeLeave(
 }
 
 export async function handleMemoryTidy(
-  ctx: ManagerContext,
+  ctx: CommandsWorkContext,
   conn: ClientConn,
   command: Extract<Command, { readonly type: 'memory.tidy' }>,
 ): Promise<void> {
@@ -241,7 +268,7 @@ export async function handleMemoryTidy(
  * set / resume 若当前处于空闲则立即投递输入触发执行，若运行中则静默生效。
  */
 export async function handleGoalCommand(
-  ctx: ManagerContext,
+  ctx: CommandsWorkContext,
   conn: ClientConn,
   command: GoalCommand,
   acceptInput: AcceptInputFn,
@@ -337,7 +364,7 @@ export async function handleGoalCommand(
 }
 
 export function handleScheduleCommand(
-  ctx: ManagerContext,
+  ctx: Readonly<Pick<ManagerRuntimeDepsSlice, 'now'>> & Readonly<Pick<ManagerCollaborationSlice, 'scheduler'>>,
   conn: ClientConn,
   command: ScheduleMutationCommand,
 ): void {
@@ -362,7 +389,7 @@ export function handleScheduleCommand(
 }
 
 export function handleSessionlessObservation(
-  ctx: ManagerContext,
+  ctx: CommandsWorkContext,
   conn: ClientConn,
   command: Command,
   workerObservationEnv: () => Readonly<Record<string, string>>,

@@ -18,7 +18,18 @@ import { createSettings } from '../../state/settings.ts'
 import { createWorkEnvironment } from '../../state/work-environment.ts'
 import { modelCatalog, providerCatalog, tierForModel } from '../../state/observation.ts'
 import type { ClientConn } from '../connections.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type CommandsSettingsContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+  & Pick<ManagerCommandsCapabilities, 'workerEnvironment'>
 
 type SettingsWorkCommand = Extract<
   Command,
@@ -46,7 +57,7 @@ const SETTINGS_WORK_COMMANDS = new Set<Command['type']>([
   'model.refresh',
 ])
 
-export function installSettingsCommands(ctx: ManagerContext): {
+export function installSettingsCommands(ctx: CommandsSettingsContext): {
   /** 处理工作侧配置命令；返回 `false` 表示不属工作配置路由。 */
   readonly handleSettingsCommand: (conn: ClientConn, command: Command) => boolean
 } {

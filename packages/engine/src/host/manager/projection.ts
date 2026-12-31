@@ -13,19 +13,51 @@ import type { ClientConn } from '../connections.ts'
 import type { NativeRemoteRouter } from '../native-server.ts'
 import { writeRuns } from '../run-store.ts'
 import { localWorkOriginOf } from '../work-context.ts'
-import { RUNS_PUSH_MS, RUNS_SAVE_MS, type ManagerContext, type NativeSessionsQuery } from './context.ts'
+import {
+  RUNS_PUSH_MS,
+  RUNS_SAVE_MS,
+  type ManagerClusterSlice,
+  type ManagerCollaborationSlice,
+  type ManagerConnectionsSlice,
+  type ManagerExecutorsSlice,
+  type ManagerLifecycleCapabilities,
+  type ManagerNativeConfigSlice,
+  type ManagerNoticesCapabilities,
+  type ManagerPlacementCapabilities,
+  type ManagerProjectionCapabilities,
+  type ManagerRuntimeDepsSlice,
+  type ManagerTimersSlice,
+  type NativeSessionsQuery,
+} from './context.ts'
+
+export type ProjectionContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'paths' | 'now' | 'store' | 'diagnosticLog' | 'identity' | 'nodeName'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections' | 'sessions'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors' | 'lastRuns' | 'stopped' | 'storeClosed'>>
+  & Readonly<Pick<ManagerCollaborationSlice, 'questionRequests'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster' | 'gateway' | 'remoteWorks'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerNoticesCapabilities, 'publishBackground' | 'reconcileNotice'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'liveOf'>>
+  & Readonly<Pick<ManagerLifecycleCapabilities, 'workStopGeneration'>>
+  & Pick<ManagerTimersSlice, 'pushTimer' | 'saveTimer'>
+  & ManagerProjectionCapabilities
+
+export type NativeSessionPageContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'options' | 'store'>>
+  & Readonly<Pick<ManagerProjectionCapabilities, 'nativeSessions'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'liveOf'>>
 
 /**
- * 推给窗口的运行行上限——**展示**用，不 policing 落盘。
+ * 推给窗口的运行行上限——展示用，不裁减落盘记录。
  *
- * `lastRuns` 随本进程跑过的会话增长且无淘汰；全量推会让 welcome 与每 100ms 的
- * runs 帧持续变大（2026-11-21 的同类形状）。超出的行仍可用 `/ps` 之外的方式查，
- * 但不能把连接压住。
+ * `lastRuns` 随本进程跑过的会话增长且无淘汰；全量推送会让 welcome 与合并窗
+ * `runs` 帧持续膨胀。超出上限的历史行仍可通过目录/历史查询获取，不压住控制通道。
  */
 const RUNS_VIEW_LIMIT = 200
 
 /** 运行事实与会话目录——同一份数据既推给窗口也落盘。 */
-export function installProjection(ctx: ManagerContext): () => void {
+export function installProjection(ctx: ProjectionContext): () => void {
   const { options, paths, now, store, executors, lastRuns, connections, sessions, diagnosticLog, identity } = ctx
   const { clients } = connections
   const { workRoot, isArchived, canArchive } = sessions
@@ -307,7 +339,7 @@ export function installProjection(ctx: ManagerContext): () => void {
 }
 
 /** 终端目录不需要分支名。聚合分页后只读取本机返回行，远端已在所属节点读取。 */
-export async function nativeSessionPage(ctx: ManagerContext, query: NativeSessionsQuery, peers: readonly ReturnType<NativeRemoteRouter['sessions']>[] = []) {
+export async function nativeSessionPage(ctx: NativeSessionPageContext, query: NativeSessionsQuery, peers: readonly ReturnType<NativeRemoteRouter['sessions']>[] = []) {
   const [local, pages] = await Promise.all([ctx.nativeSessions(query), Promise.allSettled(peers)])
   const available = pages.flatMap(page => page.status === 'fulfilled' ? [page.value] : [])
   const remote = available.flatMap(page => page.sessions ?? [])

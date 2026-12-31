@@ -12,7 +12,22 @@ import type {
   TurnOrigin,
 } from '@magic/protocol'
 import type { ClientConn } from '../connections.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerCommandsCapabilities,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerNativeConfigSlice,
+  ManagerRuntimeDepsSlice,
+} from './context.ts'
+
+export type SchedulerBroadcastContext =
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'storeClosed'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+  & Readonly<Pick<ManagerNativeConfigSlice, 'native'>>
+  & Readonly<Pick<ManagerCommandsCapabilities, 'catalog'>>
 import { normalizeScheduleWorkspace } from './scheduler-prompt.ts'
 import type { SchedulerRuntimeState } from './scheduler-types.ts'
 
@@ -41,7 +56,7 @@ export type SchedulerBroadcaster = {
 }
 
 export function createSchedulerBroadcaster(
-  ctx: ManagerContext,
+  ctx: SchedulerBroadcastContext,
   state: SchedulerRuntimeState,
 ): SchedulerBroadcaster {
   const { now, store, connections } = ctx

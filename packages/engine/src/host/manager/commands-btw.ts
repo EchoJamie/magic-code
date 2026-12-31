@@ -5,11 +5,31 @@ import type { ClientConn } from '../connections.ts'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import type { RunRecord } from '../facts.ts'
 import { memoryWorkspace } from '../memory.ts'
-import type { ManagerContext } from './context.ts'
+import type {
+  ManagerClusterSlice,
+  ManagerConnectionsSlice,
+  ManagerExecutorsSlice,
+  ManagerPlacementCapabilities,
+  ManagerRuntimeDepsSlice,
+  ManagerStoppingSlice,
+} from './context.ts'
+
+export type RetireBtwContext =
+  & Readonly<Pick<ManagerConnectionsSlice, 'sessions' | 'btw'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'executors'>>
+  & Readonly<Pick<ManagerStoppingSlice, 'runStops'>>
+
+export type CommandsBtwContext =
+  & RetireBtwContext
+  & Readonly<Pick<ManagerRuntimeDepsSlice, 'now' | 'store'>>
+  & Readonly<Pick<ManagerConnectionsSlice, 'connections'>>
+  & Readonly<Pick<ManagerExecutorsSlice, 'control' | 'lastRuns' | 'stopped'>>
+  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+  & Readonly<Pick<ManagerPlacementCapabilities, 'liveOf' | 'spawn'>>
 
 type BtwCommand = Extract<Command, { readonly type: 'btw.ask' | 'btw.cancel' | 'btw.close' }>
 
-function resolveActiveWorktreeRoot(ctx: ManagerContext, session: string): string | undefined {
+function resolveActiveWorktreeRoot(ctx: CommandsBtwContext, session: string): string | undefined {
   const rootSession = ctx.sessions.workRoot(session)
   const member = ctx.store.collaboration.getMemberBySession(session)
   const wtSession = member?.workspaceMode === 'worktree' ? session : rootSession
@@ -29,7 +49,7 @@ function resolveActiveWorktreeRoot(ctx: ManagerContext, session: string): string
 }
 
 function findReadonlyBtwExecutor(
-  ctx: ManagerContext,
+  ctx: CommandsBtwContext,
   session: string,
   switchReq: ModelSwitchRequest | undefined,
   activeWorktreeRoot: string | undefined,
@@ -63,7 +83,7 @@ function findReadonlyBtwExecutor(
   return matched
 }
 
-export function retireIdleReadonlyBtwExecutors(ctx: ManagerContext, session: string): void {
+export function retireIdleReadonlyBtwExecutors(ctx: RetireBtwContext, session: string): void {
   const targetRoot = ctx.sessions.workRoot(session)
   for (const one of ctx.executors) {
     if (
@@ -82,7 +102,7 @@ export function retireIdleReadonlyBtwExecutors(ctx: ManagerContext, session: str
 }
 
 function sendBtwFailed(
-  ctx: ManagerContext,
+  ctx: CommandsBtwContext,
   conn: ClientConn,
   command: Extract<BtwCommand, { readonly type: 'btw.ask' }>,
   reason: string,
@@ -118,7 +138,7 @@ function isRunClosing(executor: Executor | undefined, previous: RunRecord | unde
 }
 
 function handleBtwCancel(
-  ctx: ManagerContext,
+  ctx: CommandsBtwContext,
   conn: ClientConn,
   command: Extract<BtwCommand, { readonly type: 'btw.cancel' }>,
 ): void {
@@ -145,7 +165,7 @@ function handleBtwCancel(
 }
 
 async function wakeReadonlyBtwExecutor(
-  ctx: ManagerContext,
+  ctx: CommandsBtwContext,
   conn: ClientConn,
   command: Extract<BtwCommand, { readonly type: 'btw.ask' }>,
 ): Promise<Executor | undefined> {
@@ -224,7 +244,7 @@ async function wakeReadonlyBtwExecutor(
 }
 
 async function handleBtwAsk(
-  ctx: ManagerContext,
+  ctx: CommandsBtwContext,
   conn: ClientConn,
   command: Extract<BtwCommand, { readonly type: 'btw.ask' }>,
 ): Promise<void> {
@@ -291,7 +311,7 @@ async function handleBtwAsk(
 }
 
 export async function handleBtwCommand(
-  ctx: ManagerContext,
+  ctx: CommandsBtwContext,
   conn: ClientConn,
   command: BtwCommand,
 ): Promise<void> {
