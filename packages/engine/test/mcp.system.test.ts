@@ -34,6 +34,7 @@ const HTTP_SERVER = join(import.meta.dir, '../../agent-core/test/mcp/support/fak
 
 const scraps: string[] = []
 const running: Bun.Subprocess[] = []
+const servers: ReturnType<typeof Bun.serve>[] = []
 
 function scrapDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'magic-mcp-eng-'))
@@ -41,8 +42,22 @@ function scrapDir(): string {
   return dir
 }
 
-afterEach(() => {
-  for (const child of running.splice(0)) child.kill()
+async function stopSubprocess(child: Bun.Subprocess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  try { child.kill('SIGTERM') } catch { /* exited */ }
+  const exited = await Promise.race([
+    child.exited.then(() => true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
+  ])
+  if (!exited) {
+    try { child.kill('SIGKILL') } catch { /* exited */ }
+    await child.exited.catch(() => {})
+  }
+}
+
+afterEach(async () => {
+  await Promise.all(running.splice(0).map(stopSubprocess))
+  for (const server of servers.splice(0)) server.stop(true)
   for (const dir of scraps.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -634,6 +649,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         return sse({ content: '二轮完成' }, 'stop')
       },
     })
+    servers.push(modelServer)
 
     const baseConfig = (extra: Record<string, unknown> = {}) => ({
       dataDir: magic.base,
@@ -1426,6 +1442,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
           })
         },
       })
+      servers.push(mcpHttpServer)
 
       const modelServer = Bun.serve({
         port: 0,
@@ -1445,6 +1462,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
           return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
         },
       })
+      servers.push(modelServer)
 
       const makeCfg = (servers: Readonly<Record<string, unknown>>) => ({
         providers: {
@@ -1686,9 +1704,8 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         source: manager.identity.source,
         base: manager.identity.base,
       })
-      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
       await waitUntil(
-        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp1),
+        () => nativeMessages.some((m) => (m.t === 'native.welcome' || m.t === 'native.projection') && m.projection.configuration?.stamp === stamp1),
         'initial native projection stamp1',
       )
 
@@ -1941,6 +1958,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
       },
     })
+    servers.push(modelServer)
 
     writeFileSync(
       join(magic.base, 'config.json'),

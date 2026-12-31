@@ -60,15 +60,17 @@ def active_work(app, room, control, cli, env):
             self.wfile.write(('data: ' + json.dumps(frame) + '\n\ndata: [DONE]\n\n').encode()); self.wfile.flush()
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    control('switch', '--parent', str(room))
-    (room / '.magic/config.json').write_text(json.dumps({'workspaceRoots': [str(room)],
-        'models': {choice: {'provider': 'local', 'model': 'probe'} for choice in ['default', 'cantrip', 'spell', 'arcane']},
-        'providers': {'local': {'protocol': 'chat-completions', 'apiKey': 'synthetic-only', 'baseURL': f'http://127.0.0.1:{server.server_port}/v1'}}}))
     clients = []
     active_group = None
     active_owned = []
     try:
+        control('switch', '--parent', str(room))
+        (room / '.magic/config.json').write_text(json.dumps({'workspaceRoots': [str(room)],
+            'models': {choice: {'provider': 'local', 'model': 'probe'} for choice in ['default', 'cantrip', 'spell', 'arcane']},
+            'providers': {'local': {'protocol': 'chat-completions', 'apiKey': 'synthetic-only', 'baseURL': f'http://127.0.0.1:{server.server_port}/v1'}}}))
         for round in range(2):
+            active_group = None
+            active_owned = []
             marker.unlink(missing_ok=True)
             cli('start'); record = control('status')['record']
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); clients.append(client)
@@ -107,6 +109,8 @@ def active_work(app, room, control, cli, env):
                 recovered = wait_for(lambda: (value if (value := control('status'))['state'] == 'ready' and
                                                value['record']['serviceInstance'] != record['serviceInstance'] else None))
                 wait_for(lambda: not any(running(pid) for pid in owned))
+                active_group = None
+                active_owned = []
                 assert recovered['record']['base'] == record['base'] and len(requests) == 2
                 cli('stop')
             else:
@@ -119,8 +123,12 @@ def active_work(app, room, control, cli, env):
                 try:
                     assert process.wait(timeout=60) == 0, os.read(master, 65536).decode(errors='replace')
                 finally:
-                    os.close(master)
-                    if process.poll() is None: process.kill(); process.wait(timeout=5)
+                    try:
+                        if process.poll() is None: process.kill(); process.wait(timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    try: os.close(master)
+                    except OSError: pass
                 assert control('status')['state'] == 'stopped'
                 assert not running(record['pid']) and not any(running(pid) for pid in owned)
                 assert len(requests) == 4
@@ -187,8 +195,12 @@ def run(room):
             assert control('status')['record']['serviceInstance'] == draft['record']['serviceInstance']
             cli('stop')
         finally:
-            os.close(master)
-            if terminal.poll() is None: terminal.kill(); terminal.wait(timeout=5)
+            try:
+                if terminal.poll() is None: terminal.kill(); terminal.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try: os.close(master)
+            except OSError: pass
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(cli, ['start', 'start', 'start']))
         first = control('status'); assert first['state'] == 'ready'
@@ -246,7 +258,10 @@ def run(room):
             assert stopped['state'] == 'stopped' and stopped['record']['request']
             assert not running(stranded['pid'])
         finally:
-            if caller.poll() is None: caller.kill(); caller.wait(timeout=5)
+            try:
+                if caller.poll() is None: caller.kill(); caller.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         print(json.dumps({'normalTTYEntry': True, 'parallelCLIStart': True, 'noGraphicalApp': True, 'idleCrashRecovery': True,
                           'oldGenerationRejected': True, 'nonDefaultInstanceRecovery': True,
                           'startupErrorAndRepair': True, 'explicitStop': True, 'stopSurvivedCallerExit': True, **work}))

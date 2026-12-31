@@ -16,11 +16,67 @@ JUNIT="$DIR/$SUITE-$STAMP.xml"
 LOG="$DIR/$SUITE-$STAMP.log"
 mkdir -p "$DIR"
 
-bun test "$@" --reporter=junit --reporter-outfile="$JUNIT" 2>&1 | tee "$LOG"
-CODE="${PIPESTATUS[0]}"
+TMP_FIFO="$(mktemp -u "${TMPDIR:-/tmp}/magic-test-fifo.XXXXXX")"
+mkfifo "$TMP_FIFO"
+BUN_PID=""
+TEE_PID=""
 
-cp "$JUNIT" "$DIR/last-$SUITE.xml"
-cp "$LOG" "$DIR/last-$SUITE.log"
+stop_bun() {
+  local sig="${1:-TERM}"
+  if [[ -n "$BUN_PID" ]] && kill -0 "$BUN_PID" 2>/dev/null; then
+    kill "-$sig" "$BUN_PID" 2>/dev/null || true
+    local i=0
+    while kill -0 "$BUN_PID" 2>/dev/null && [[ "$i" -lt 20 ]]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$BUN_PID" 2>/dev/null; then
+      kill -KILL "$BUN_PID" 2>/dev/null || true
+    fi
+    wait "$BUN_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$TEE_PID" ]] && kill -0 "$TEE_PID" 2>/dev/null; then
+    local j=0
+    while kill -0 "$TEE_PID" 2>/dev/null && [[ "$j" -lt 10 ]]; do
+      sleep 0.05
+      j=$((j + 1))
+    done
+    if kill -0 "$TEE_PID" 2>/dev/null; then
+      kill -TERM "$TEE_PID" 2>/dev/null || true
+    fi
+    wait "$TEE_PID" 2>/dev/null || true
+  fi
+}
+
+cleanup() {
+  rm -f "$TMP_FIFO"
+}
+
+on_signal() {
+  local sig="$1"
+  local code="$2"
+  trap - INT TERM HUP
+  stop_bun "$sig"
+  cleanup
+  exit "$code"
+}
+
+trap cleanup EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+trap 'on_signal HUP 129' HUP
+
+tee "$LOG" < "$TMP_FIFO" &
+TEE_PID=$!
+bun test "$@" --reporter=junit --reporter-outfile="$JUNIT" >"$TMP_FIFO" 2>&1 &
+BUN_PID=$!
+
+wait "$BUN_PID"
+CODE=$?
+wait "$TEE_PID" 2>/dev/null || true
+
+[[ -f "$JUNIT" ]] && cp "$JUNIT" "$DIR/last-$SUITE.xml"
+[[ -f "$LOG" ]] && cp "$LOG" "$DIR/last-$SUITE.log"
 
 # 滚动保留最近 30 份（含 last 副本之外的按时间戳命名的产物）
 ls -t "$DIR"/"$SUITE"-[0-9]*.xml "$DIR"/"$SUITE"-[0-9]*.log 2>/dev/null | tail -n +31 | while read -r stale; do rm -f "$stale"; done

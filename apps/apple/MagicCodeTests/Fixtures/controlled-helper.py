@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import sys
 import threading
@@ -11,7 +12,65 @@ import time
 import subprocess
 import uuid
 
-base = Path(sys.argv[sys.argv.index('--home') + 1])
+
+def _read_arg(flag):
+    if flag in sys.argv:
+        idx = sys.argv.index(flag)
+        if idx + 1 < len(sys.argv):
+            return sys.argv[idx + 1]
+    return None
+
+
+def _process_lstart(pid):
+    try:
+        out = subprocess.check_output(
+            ['/bin/ps', '-o', 'lstart=', '-p', str(pid)],
+            env={**os.environ, 'LC_ALL': 'C'},
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        return out or None
+    except subprocess.CalledProcessError:
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _pid_alive(pid, expected_lstart=None):
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    if expected_lstart:
+        current_lstart = _process_lstart(pid)
+        if current_lstart is None:
+            return False
+        if current_lstart != expected_lstart:
+            return False
+    return True
+
+
+def _resolve_owner_pid(control_options):
+    if 'ownerPid' in control_options:
+        raw = control_options['ownerPid']
+        return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) and raw > 1 else None
+    ppid = os.getppid()
+    return ppid if ppid > 1 else None
+
+
+def _limit_seconds(control_options, key, default):
+    raw = control_options.get(key)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return default
+
+
+base = Path(_read_arg('--home'))
 options = json.loads((base / 'control.json').read_text())
 state_file = base / 'engine.json'
 if sys.argv[1] == 'service':
@@ -21,7 +80,18 @@ if sys.argv[1] == 'service':
     current = status()
     if action == 'start' and current['state'] == 'stopped':
         (base / 'stop-request').unlink(missing_ok=True)
-        subprocess.Popen([sys.executable, sys.argv[0], '--serve', '--home', str(base)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        serve_cmd = [sys.executable, sys.argv[0], '--serve', '--home', str(base)]
+        owner_pid = _resolve_owner_pid(options)
+        if owner_pid is not None:
+            serve_cmd.extend(['--owner-pid', str(owner_pid)])
+        subprocess.Popen(
+            serve_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
         deadline = time.monotonic() + 5
         while current['state'] != 'ready' and time.monotonic() < deadline:
             time.sleep(.01); current = status()
@@ -29,24 +99,59 @@ if sys.argv[1] == 'service':
         if any(work.get('affected') for work in options.get('works', [])):
             current = {**current, 'state': 'failed', 'error': '仍有所属工作责任，无法切换基础路径'}
     elif action in ['stop', 'remove'] and current.get('alive'):
-        request = sys.argv[sys.argv.index('--request') + 1]
+        request = _read_arg('--request') or str(uuid.uuid4())
         if options.get('stop') == 'error' and not (base / 'failed-once').exists():
             (base / 'failed-once').touch()
             current = {**current, 'state': 'failed', 'error': '受控核销失败'}
         else:
-            (base / 'stop-request').write_text(request)
-            deadline = time.monotonic() + 5
-            while current['state'] != 'stopped' and time.monotonic() < deadline:
-                time.sleep(.01); current = status()
+            recorded_pid = current.get('record', {}).get('pid')
+            if isinstance(recorded_pid, int) and not _pid_alive(recorded_pid):
+                current = {**current, 'state': 'stopped', 'alive': False, 'record': {**current.get('record', {}), 'state': 'stopped'}}
+                temporary = base / 'engine.tmp'
+                temporary.write_text(json.dumps(current))
+                os.replace(temporary, state_file)
+            else:
+                (base / 'stop-request').write_text(request)
+                deadline = time.monotonic() + 5
+                while current['state'] != 'stopped' and time.monotonic() < deadline:
+                    time.sleep(.01); current = status()
     print(json.dumps(current)); sys.exit(0)
 host = str(uuid.uuid4())
 identity = {'protocol': options.get('protocol', 5), 'version': options.get('version', '0.0.0'), 'source': options.get('source', str(Path(sys.argv[0]).resolve())),
             'serviceInstance': 'controlled-' + host, 'base': str(base / '.magic')}
 endpoint = '/tmp/magic-native-' + host[:12] + '.sock'
 record = {**identity, 'socket': endpoint, 'lifecycle': host, 'state': 'ready', 'pid': os.getpid()}
+owner_pid_raw = _read_arg('--owner-pid')
+owner_pid = int(owner_pid_raw) if owner_pid_raw and owner_pid_raw.isdigit() and int(owner_pid_raw) > 1 else None
+owner_lstart = _process_lstart(owner_pid) if owner_pid is not None else None
+started_at = time.monotonic()
+last_activity = started_at
+active_clients = 0
+stop_event = threading.Event()
+exit_reason = 'stop-request'
+
+
+def _on_signal(_signum, _frame):
+    global exit_reason
+    exit_reason = 'signal'
+    stop_event.set()
+
+
+signal.signal(signal.SIGTERM, _on_signal)
+signal.signal(signal.SIGINT, _on_signal)
+
+
 def publish(state):
+    if not base.exists():
+        return
     value = {'state': state, 'base': identity['base'], 'alive': state != 'stopped', 'record': {**record, 'state': state}}
-    temporary = base / 'engine.tmp'; temporary.write_text(json.dumps(value)); os.replace(temporary, state_file)
+    temporary = base / 'engine.tmp'
+    try:
+        temporary.write_text(json.dumps(value))
+        os.replace(temporary, state_file)
+    except OSError:
+        try: temporary.unlink(missing_ok=True)
+        except OSError: pass
 mutex = threading.Lock()
 clients = []
 accepting = True
@@ -54,9 +159,14 @@ revision = 0
 
 
 def trace(event, **values):
+    if not base.exists():
+        return
     with mutex:
-        with (base / 'trace.jsonl').open('a') as out:
-            out.write(json.dumps({'event': event, **values}) + '\n')
+        try:
+            with (base / 'trace.jsonl').open('a') as out:
+                out.write(json.dumps({'event': event, **values}) + '\n')
+        except OSError:
+            pass
 
 
 def emit(message):
@@ -83,9 +193,15 @@ def send(client, message):
 
 
 def observe(client):
-    clients.append(client)
+    global active_clients, last_activity
+    with mutex:
+        clients.append(client)
+        active_clients += 1
+        last_activity = time.monotonic()
     try:
         for line in client.makefile('rb'):
+            with mutex:
+                last_activity = time.monotonic()
             message = json.loads(line)
             trace('observer', message=message)
             if message['t'] == 'hello':
@@ -171,9 +287,19 @@ def observe(client):
                                 delivered_to.append(receiver)
                 temporary = base / 'control-ack.json'
                 temporary.write_text(json.dumps(options)); os.replace(temporary, base / 'control.json')
-                for observer in clients: send(observer, {'t': 'native.projection', 'projection': projection()})
+                with mutex:
+                    snapshot = list(clients)
+                for observer in snapshot: send(observer, {'t': 'native.projection', 'projection': projection()})
+    except (OSError, ValueError):
+        pass
     finally:
-        client.close()
+        with mutex:
+            if client in clients:
+                clients.remove(client)
+            active_clients = max(0, active_clients - 1)
+            last_activity = time.monotonic()
+        try: client.close()
+        except OSError: pass
 
 
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -182,7 +308,7 @@ server.listen()
 
 
 def accept():
-    while True:
+    while not stop_event.is_set():
         try: client, _ = server.accept()
         except OSError: return
         threading.Thread(target=observe, args=(client,), daemon=True).start()
@@ -191,14 +317,20 @@ def accept():
 threading.Thread(target=accept, daemon=True).start()
 
 def watch_control():
-    global options
-    while True:
-        time.sleep(0.2)
+    global options, max_idle_seconds, max_lifetime_seconds
+    while not stop_event.is_set() and base.exists():
+        if stop_event.wait(0.2):
+            return
         command_file = base / 'observer-command.json'
         if options.get('observerControl') and command_file.exists():
-            command = json.loads(command_file.read_text()); command_file.unlink()
+            try:
+                command = json.loads(command_file.read_text()); command_file.unlink()
+            except (OSError, ValueError):
+                continue
             trace('observer-command', command=command)
-            for observer in clients:
+            with mutex:
+                snapshot = list(clients)
+            for observer in snapshot:
                 if command.get('disconnect'):
                     try: observer.shutdown(socket.SHUT_RDWR)
                     except OSError: pass
@@ -209,20 +341,61 @@ def watch_control():
         except (OSError, ValueError): continue
         if latest != options:
             options = latest
-            for observer in clients: send(observer, {'t': 'native.projection', 'projection': projection()})
+            max_idle_seconds = _limit_seconds(options, 'maxIdleSeconds', 300.0)
+            max_lifetime_seconds = _limit_seconds(options, 'maxLifetimeSeconds', 900.0)
+            with mutex:
+                snapshot = list(clients)
+            for observer in snapshot: send(observer, {'t': 'native.projection', 'projection': projection()})
 
+max_idle_seconds = _limit_seconds(options, 'maxIdleSeconds', 300.0)
+max_lifetime_seconds = _limit_seconds(options, 'maxLifetimeSeconds', 900.0)
 if options.get('systemTest') or options.get('observerControl'): threading.Thread(target=watch_control, daemon=True).start()
 trace('started', identity=identity)
 publish('ready')
+next_owner_check = started_at + 0.25
 try:
-    while not (base / 'stop-request').exists(): time.sleep(.01)
-    trace('shutdown', message={'request': (base / 'stop-request').read_text()})
+    while not stop_event.is_set():
+        if not base.exists():
+            exit_reason = 'home-removed'
+            break
+        stop_file = base / 'stop-request'
+        if stop_file.exists():
+            exit_reason = 'stop-request'
+            try:
+                trace('shutdown', message={'request': stop_file.read_text()})
+            except OSError:
+                pass
+            break
+        now = time.monotonic()
+        if now - started_at >= max_lifetime_seconds:
+            exit_reason = 'max-lifetime'
+            break
+        with mutex:
+            idle_now = active_clients == 0 and (now - last_activity) >= max_idle_seconds
+        if idle_now:
+            exit_reason = 'max-idle'
+            break
+        if owner_pid is not None and now >= next_owner_check:
+            next_owner_check = now + 0.25
+            if not _pid_alive(owner_pid, owner_lstart):
+                exit_reason = 'owner-exited'
+                break
+        stop_event.wait(0.02)
     accepting = False
 finally:
-    server.close()
-    for client in clients:
+    stop_event.set()
+    accepting = False
+    try: server.close()
+    except OSError: pass
+    with mutex:
+        snapshot = list(clients)
+    for client in snapshot:
         try: client.shutdown(socket.SHUT_RDWR)
         except OSError: pass
-    os.unlink(endpoint)
-    publish('stopped')
-    trace('exiting')
+        try: client.close()
+        except OSError: pass
+    try: os.unlink(endpoint)
+    except OSError: pass
+    if base.exists():
+        publish('stopped')
+        trace('exiting', reason=exit_reason)

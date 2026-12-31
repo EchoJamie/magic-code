@@ -160,17 +160,6 @@ describe('模型刷新设置与 MCP 消费分离', () => {
         stdout: 'pipe',
         stderr: 'ignore',
       })
-      const reader = child.stdout.getReader()
-      const first = await Promise.race([
-        reader.read(),
-        child.exited.then(() => {
-          throw new Error(`子进程提前退出（code=${child.exitCode}）`)
-        }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('子进程 15s 未报端口')), 15_000)),
-      ])
-      const port = JSON.parse(new TextDecoder().decode(first.value)).port as number
-      reader.releaseLock()
-
       const coreSession = () => ({
         tools: [],
         gate: { decide: async () => 'approve' as const, answer: () => {}, cancelAll: () => {} },
@@ -189,11 +178,23 @@ describe('模型刷新设置与 MCP 消费分离', () => {
           modelGateway: (stamper) => createFauxGateway({ stamper, turns }),
         })
 
-      const old = openAssembly([])
-      const settings = createSettings({ magic, environment: {}, fetch: globalThis.fetch })
+      let old: ReturnType<typeof openAssembly> | undefined
       let configured: ReturnType<typeof openAssembly> | undefined
       let next: ReturnType<typeof openAssembly> | undefined
       try {
+        const reader = child.stdout.getReader()
+        const first = await Promise.race([
+          reader.read(),
+          child.exited.then(() => {
+            throw new Error(`子进程提前退出（code=${child.exitCode}）`)
+          }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('子进程 15s 未报端口')), 15_000)),
+        ])
+        const port = JSON.parse(new TextDecoder().decode(first.value)).port as number
+        reader.releaseLock()
+
+        old = openAssembly([])
+        const settings = createSettings({ magic, environment: {}, fetch: globalThis.fetch })
         const save = async (action: Parameters<typeof settings.apply>[0]) =>
           settings.apply(action, (await settings.read()).stamp)
         await save({
@@ -242,11 +243,20 @@ describe('模型刷新设置与 MCP 消费分离', () => {
         nextShell.dispose()
         expect(readFileSync(httpLog, 'utf8')).toContain('http真实调用')
       } finally {
-        await old.close()
+        await old?.close()
         await configured?.close()
         await next?.close()
-        child.kill()
-        await child.exited
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGTERM') } catch { /* exited */ }
+          const exited = await Promise.race([
+            child.exited.then(() => true),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
+          ])
+          if (!exited) {
+            try { child.kill('SIGKILL') } catch { /* exited */ }
+            await child.exited.catch(() => {})
+          }
+        }
         removeDir(root)
       }
     }

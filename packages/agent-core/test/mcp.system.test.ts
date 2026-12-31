@@ -31,8 +31,21 @@ function tempDir(prefix = 'magic-mcp-'): string {
 
 const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-afterEach(() => {
-  for (const child of running.splice(0)) child.kill()
+async function stopSubprocess(child: Bun.Subprocess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  try { child.kill('SIGTERM') } catch { /* exited */ }
+  const exited = await Promise.race([
+    child.exited.then(() => true),
+    waitMs(1_500).then(() => false),
+  ])
+  if (!exited) {
+    try { child.kill('SIGKILL') } catch { /* exited */ }
+    await child.exited.catch(() => {})
+  }
+}
+
+afterEach(async () => {
+  await Promise.all(running.splice(0).map(stopSubprocess))
   for (const dir of stages.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
