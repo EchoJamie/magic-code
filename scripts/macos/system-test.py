@@ -10,19 +10,34 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
-from verify import install_termination_handlers
+from verify import assert_isolated_room, install_termination_handlers, kill_room_processes, shield_signals
 
 
-def stop_controlled_fixture(root):
-    result = subprocess.run(
-        [root / 'components/magic-engine', 'service', 'stop', '--home', str(root), '--request', str(uuid.uuid4())],
-        cwd=root, env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'},
-        capture_output=True, text=True, timeout=15, check=True,
-    )
-    assert json.loads(result.stdout)['state'] == 'stopped'
+def stop_controlled_fixture(root, *, strict=True):
+    root = assert_isolated_room(root)
+    graceful_error = None
+    with shield_signals():
+        try:
+            fixture = root / 'components/magic-engine'
+            if fixture.exists():
+                result = subprocess.run(
+                    [fixture, 'service', 'stop', '--home', str(root), '--request', str(uuid.uuid4())],
+                    cwd=root, env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'},
+                    capture_output=True, text=True, timeout=15, check=True,
+                )
+                assert json.loads(result.stdout)['state'] == 'stopped'
+        except Exception as exc:
+            graceful_error = exc
+        finally:
+            kill_room_processes(root)
+    if graceful_error is not None:
+        if strict:
+            raise graceful_error
+        print(f'[magic-macos] stop_controlled_fixture fallback cleanup used for {root}: {graceful_error}', file=sys.stderr)
 
 
 def write(path, value):
@@ -119,6 +134,7 @@ if __name__ == '__main__':
                 # 必须让 LaunchServices 启动（open），不能直接 exec 二进制：直接 exec 拿不到通知能力，
                 # 系统在弹框之前即返回 Notifications are not allowed for this application。
                 # 隔离不受影响：验证根固定在副本 Info.plist 的 MagicSystemTestRoot，Debug 启动入口优先取它。
+                exc_active = False
                 try:
                     subprocess.run(['open', '-n', manifest['app'], '--args', *flags], check=True)
                     write(output / 'launch.json', {'launchedVia': 'open', 'app': manifest['app']})
@@ -130,14 +146,18 @@ if __name__ == '__main__':
                     # 等到用户 quit（进程按路径消失）为止
                     while any(executable in line for line in subprocess.run(['ps', '-Ao', 'command'], capture_output=True, text=True).stdout.splitlines()):
                         time.sleep(0.5)
+                except BaseException:
+                    exc_active = True
+                    raise
                 finally:
-                    stop_controlled_fixture(root)
+                    stop_controlled_fixture(root, strict=not exc_active)
             else:
                 flags.append('--validation-quit')
                 (root / 'system-state.json').unlink(missing_ok=True)
                 with (output / (args.action + '.stdout.jsonl')).open('w') as stdout, (output / (args.action + '.stderr.log')).open('w') as stderr:
                     process = subprocess.Popen([str(Path(manifest['app']) / 'Contents/MacOS/MagicCode'), *flags],
                         cwd=root, env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'}, stdout=stdout, stderr=stderr)
+                    exc_active = False
                     try:
                         assert process.wait(timeout=20) == 0
                         found = state(manifest)
@@ -149,9 +169,15 @@ if __name__ == '__main__':
                         assert found.get('notificationPreference') is True
                         assert not (root / 'system-notification-requests.json').exists()
                         write(output / 'read-only-state.json', found)
+                    except BaseException:
+                        exc_active = True
+                        raise
                     finally:
-                        if process.poll() is None: process.kill(); process.wait(timeout=5)
-                        stop_controlled_fixture(root)
+                        try:
+                            if process.poll() is None: process.kill(); process.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                        stop_controlled_fixture(root, strict=not exc_active)
         elif args.action == 'status': print(json.dumps(state(manifest), ensure_ascii=False, indent=2))
         elif args.action == 'grant':
             assert args.authorization and args.allow, 'requires explicit prior authorization reference and bounded capabilities'

@@ -3,16 +3,45 @@
 # 完整集成与端到端回归由 bun run check 和 PR 检查执行。
 set -e
 
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+verify_deps() {
+  # 从已有缓存按暂存锁文件安装或校验；不联网、不改写锁文件、不执行 prepare。
+  if ! bun install --offline --frozen-lockfile --ignore-scripts; then
+    echo "质量闸：暂存依赖的离线安装失败；请核对 package.json / bun.lock，并先运行 bun install 准备依赖缓存。" >&2
+    exit 1
+  fi
+}
+
+# 仅当工作区与暂存索引完全一致、无未跟踪（非忽略）文件、无隐藏索引标志、
+# 且未暂存依赖配置/锁文件/补丁变更、本地 node_modules 非软链且 bun.lock 存在时，
+# 才直接复用仓库目录执行门禁；其余情况一律回退到独立暂存快照。
+if [ -d node_modules ] \
+  && [ ! -L node_modules ] \
+  && [ -f bun.lock ] \
+  && git diff --ignore-submodules=none --quiet \
+  && [ -z "$(git ls-files --others --exclude-standard)" ] \
+  && ls_flags="$(git ls-files -v)" \
+  && ! printf '%s\n' "$ls_flags" | LC_ALL=C grep -q '^[a-zSM]' \
+  && git diff --cached --no-renames --quiet -- \
+    'package.json' ':(glob)**/package.json' \
+    'bun.lock' ':(glob)**/bun.lock' \
+    'bun.lockb' ':(glob)**/bun.lockb' \
+    'bunfig.toml' ':(glob)**/bunfig.toml' \
+    'patches' ':(glob)**/patches/**' \
+    'node_modules' ':(glob)**/node_modules/**'; then
+  verify_deps
+  bun run check:commit
+  exit 0
+fi
+
 snapshot="$(mktemp -d)"
 trap 'rm -rf "$snapshot"' EXIT INT TERM
 
 git checkout-index -a -f --prefix="$snapshot/"
 
 cd "$snapshot"
-# 从已有缓存按暂存锁文件安装，使 workspace 链接也属于暂存树。
-# 不联网、不执行 prepare；不能引用工作区 node_modules 中指回源码的链接。
-if ! bun install --offline --frozen-lockfile --ignore-scripts; then
-  echo "质量闸：暂存依赖的离线安装失败；请核对 package.json / bun.lock，并先运行 bun install 准备依赖缓存。" >&2
-  exit 1
-fi
+# 不能引用工作区 node_modules 中指回源码的链接，使 workspace 依赖也属于暂存树。
+verify_deps
 bun run check:commit

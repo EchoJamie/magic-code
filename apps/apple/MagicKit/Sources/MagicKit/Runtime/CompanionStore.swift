@@ -12,12 +12,72 @@ public struct DesktopTarget: Hashable, Sendable {
     }
 }
 
+/// 会话目录刷新依赖的投影切片，忽略与目录列表无关的字段变动（如 thinking、board、goal、plan、configuration）。
+public struct SessionCatalogSignal: Equatable, Sendable {
+    public struct WorkSignal: Equatable, Sendable {
+        public let session: String
+        public let nodeId: String?
+        public let title: String
+        public let state: RunState
+        public let affected: Bool
+        public let archived: Bool
+        public let canArchive: Bool
+        public let terminalOpen: Bool
+        public let background: Double?
+        public let reason: String?
+        public let hasPendingQuestion: Bool
+        public let noticeID: String?
+        public let noticeKind: NoticeKind?
+        public let noticeUnread: Bool?
+        public let noticeAt: Double?
+        public let workspace: [String]
+        public let gitBranch: String?
+        public let gitShortSha: String?
+        public let gitIsWorktree: Bool?
+    }
+
+    public let serviceInstance: String
+    public let directoryNodes: Set<String>
+    public let works: [WorkSignal]
+}
+
 extension NativeProjection {
     public var directoryNodes: Set<String> {
         guard let cluster else { return [] }
         var nodes = Set(cluster.peers.filter { $0.state == .online }.map(\.nodeId))
         if let id = cluster.nodeId { nodes.insert(id) }
         return nodes
+    }
+
+    public var sessionCatalogSignal: SessionCatalogSignal {
+        let items = works.map { work in
+            SessionCatalogSignal.WorkSignal(
+                session: work.session,
+                nodeId: work.origin?.nodeId,
+                title: work.title,
+                state: work.state,
+                affected: work.affected,
+                archived: work.archived,
+                canArchive: work.canArchive,
+                terminalOpen: work.terminalOpen,
+                background: work.background,
+                reason: work.reason,
+                hasPendingQuestion: work.pendingQuestion != nil,
+                noticeID: work.currentNotice?.id,
+                noticeKind: work.currentNotice?.kind,
+                noticeUnread: work.currentNotice?.unread,
+                noticeAt: work.currentNotice?.at,
+                workspace: work.workspace,
+                gitBranch: work.git?.branch,
+                gitShortSha: work.git?.shortSha,
+                gitIsWorktree: work.git?.isWorktree
+            )
+        }.sorted { ($0.nodeId ?? "", $0.session) < ($1.nodeId ?? "", $1.session) }
+        return SessionCatalogSignal(
+            serviceInstance: serviceInstance,
+            directoryNodes: directoryNodes,
+            works: items
+        )
     }
 }
 

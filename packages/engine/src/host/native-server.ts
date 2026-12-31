@@ -128,17 +128,20 @@ export function createNativeServer(options: NativeServerOptions) {
   let clusterDirty = false
   let closed = false
   let snapshots: Promise<unknown> = Promise.resolve()
+  // 按作用域缓存上次向全部订阅者广播的投影正文（不含 revision），避免定时推送空转涨版本。
+  const lastBroadcast: { all?: string; local?: string } = {}
+  const refreshLinks = new Set<Link>()
   const runtimeRequests = new Map<Link, Map<string, Promise<NativeResponse>>>()
   const engineStops = new Map<string, { signature: string; result: Promise<NativeResponse> }>()
   const stops = new Map<string, {
     readonly session: string; readonly gen: number; readonly service: string; readonly nodeId?: ClusterNodeId; readonly targetServiceInstance?: string; readonly links: Set<Link>
     response?: Extract<NativeResponse, { t: 'native.stopped' }>
   }>()
-  const buildProjection = async (scope: 'all' | 'local'): Promise<NativeProjection> => {
+  type ProjectionBody = Omit<NativeProjection, 'revision'>
+  const buildProjectionBody = async (scope: 'all' | 'local'): Promise<ProjectionBody> => {
     const readWorks = scope === 'local' ? (options.localWorks ?? options.works) : options.works
     return {
       serviceInstance: options.identity.serviceInstance,
-      revision: ++revision,
       accepting: options.accepting(),
       works: await readWorks(),
       scheduleSummary: options.scheduleSummary?.(scope),
@@ -149,10 +152,34 @@ export function createNativeServer(options: NativeServerOptions) {
     }
   }
   // 所有完整投影共用一条读取序列，晚完成的旧查询不能带着更高版本覆盖新事实。
-  const snapshot = (scope: 'all' | 'local' = 'all'): Promise<NativeProjection> => {
-    const next = snapshots.then(() => buildProjection(scope))
+  const snapshotBody = (scope: 'all' | 'local' = 'all'): Promise<{ readonly body: ProjectionBody; readonly serialized: string }> => {
+    const next = snapshots.then(async () => {
+      const body = await buildProjectionBody(scope)
+      return { body, serialized: JSON.stringify(body) }
+    })
     snapshots = next.catch(() => {})
     return next
+  }
+  const broadcastScope = async (scope: 'all' | 'local', observers: Set<Link>, forceLinks?: Set<Link>): Promise<void> => {
+    const requested = forceLinks && forceLinks.size > 0 ? new Set(forceLinks) : undefined
+    requested?.forEach(link => forceLinks!.delete(link))
+    const { body, serialized } = await snapshotBody(scope)
+    if (closed || observers.size === 0) return
+    if (serialized !== lastBroadcast[scope]) {
+      const projection: NativeProjection = { ...body, revision: ++revision }
+      lastBroadcast[scope] = serialized
+      for (const link of observers) {
+        if (!link.closed) link.send({ t: 'native.projection', projection })
+      }
+      return
+    }
+    if (requested && requested.size > 0) {
+      const activeRequested = [...requested].filter(link => !link.closed && observers.has(link))
+      if (activeRequested.length > 0) {
+        const projection: NativeProjection = { ...body, revision: ++revision }
+        for (const link of activeRequested) link.send({ t: 'native.projection', projection })
+      }
+    }
   }
   const flush = (): void => {
     if (closed || pending !== undefined) return
@@ -163,14 +190,8 @@ export function createNativeServer(options: NativeServerOptions) {
         const pushCluster = clusterDirty && clusterObservers.size > 0
         localDirty = false
         clusterDirty = false
-        if (pushLocal) {
-          const projection = await snapshot('all')
-          for (const link of localObservers) link.send({ t: 'native.projection', projection })
-        }
-        if (pushCluster) {
-          const localProjection = await snapshot('local')
-          for (const link of clusterObservers) link.send({ t: 'native.projection', projection: localProjection })
-        }
+        if (pushLocal) await broadcastScope('all', localObservers, refreshLinks)
+        if (pushCluster) await broadcastScope('local', clusterObservers)
       }
     })().catch((error) => {
       options.log?.(`状态读取失败：${String(error)}`)
@@ -178,7 +199,7 @@ export function createNativeServer(options: NativeServerOptions) {
     }).finally(() => {
       pending = undefined
       if (closed) return
-      if (localObservers.size === 0) localDirty = false
+      if (localObservers.size === 0) { localDirty = false; refreshLinks.clear() }
       if (clusterObservers.size === 0) clusterDirty = false
       if (localDirty || clusterDirty) flush()
     })
@@ -199,11 +220,17 @@ export function createNativeServer(options: NativeServerOptions) {
     observers.add(link)
     link.onClose(() => {
       observers.delete(link)
+      refreshLinks.delete(link)
+      if (observers.size === 0) delete lastBroadcast[scope]
       runtimeRequests.delete(link)
       for (const stop of stops.values()) stop.links.delete(link)
     })
-    void snapshot(scope).then(projection => {
-      if (!link.closed) link.send({ t: 'native.welcome', identity: options.identity, projection })
+    void snapshotBody(scope).then(({ body, serialized }) => {
+      if (link.closed || closed) return
+      const projection: NativeProjection = { ...body, revision: ++revision }
+      // 仅当新连接是该作用域唯一观察者时同步基线，避免跳过其他已有观察者尚未收到的变化。
+      if (observers.size === 1 && observers.has(link)) lastBroadcast[scope] = serialized
+      link.send({ t: 'native.welcome', identity: options.identity, projection })
     }).catch(() => {
       link.send({ t: 'native.error', reason: '无法读取工作记录' })
       link.close()
@@ -228,6 +255,9 @@ export function createNativeServer(options: NativeServerOptions) {
       for (const link of [...localObservers, ...clusterObservers]) link.close()
       localObservers.clear()
       clusterObservers.clear()
+      refreshLinks.clear()
+      delete lastBroadcast.all
+      delete lastBroadcast.local
       stops.clear()
     },
     receive(link: Link, raw: Wire, onDesktopClose?: () => void): boolean {
@@ -401,7 +431,10 @@ export function createNativeServer(options: NativeServerOptions) {
             .then(res => { if (!link.closed) link.send({ ...target, ...res }) })
           break
         }
-        case 'native.refresh': changed(); break
+        case 'native.refresh':
+          refreshLinks.add(link)
+          changed()
+          break
         case 'native.read':
           if (message.serviceInstance !== options.identity.serviceInstance) { link.send({ t: 'native.error', reason: 'Engine 身份已改变，未记录呈现' }); break }
           if (isRemoteNode(message.nodeId)) {

@@ -8,11 +8,11 @@ import {
   type ResumeResolution,
   type Wire,
 } from '@magic/protocol'
-import { createModelInfoService, resolveConnection } from '@magic/agent-core'
+import { createModelInfoService, resolveConnection, type ModelInfoService } from '@magic/agent-core'
 import { resolveModelChoice } from '../../state/agent-models.ts'
 import { cacheAccessFor } from '../../state/cache-access.ts'
 import { saveDiagnostics } from '../../state/diagnostics.ts'
-import { configStamp, loadConfig } from '../../state/index.ts'
+import { configStamp, loadConfig, type LoadedConfig } from '../../state/index.ts'
 import { createFileModelInfoCache } from '../../state/model-cache.ts'
 import { createModelsDevResource } from '../../state/models-dev-resource.ts'
 import type { ClientConn } from '../connections.ts'
@@ -134,12 +134,22 @@ async function applyHelloDiagnostics(
   }
 }
 
+type HelloModelValidation =
+  | { readonly ok: false }
+  | {
+      readonly ok: true
+      readonly preloaded?: {
+        readonly loaded: LoadedConfig
+        readonly modelInfo: ModelInfoService
+      }
+    }
+
 async function validateHelloModelSwitch(
   ctx: CommandsAdmissionContext,
   link: Link<Wire>,
   message: HelloMessage,
-): Promise<boolean> {
-  if (message.switch === undefined) return true
+): Promise<HelloModelValidation> {
+  if (message.switch === undefined) return { ok: true }
   try {
     const loaded = loadConfig({ magic: ctx.options.magic })
     const offlineFetch = (async () => {
@@ -176,12 +186,12 @@ async function validateHelloModelSwitch(
     })
     if (!picked.ok) {
       sendWelcomeRefusal(ctx, link, `换模型不成功：${picked.reason}`)
-      return false
+      return { ok: false }
     }
-    return true
+    return { ok: true, preloaded: { loaded, modelInfo: info } }
   } catch (error) {
     sendWelcomeRefusal(ctx, link, `换模型不成功：${error instanceof Error ? error.message : String(error)}`)
-    return false
+    return { ok: false }
   }
 }
 
@@ -294,7 +304,8 @@ async function completeLocalOrWorkerHello(
     if (!(await applyHelloDiagnostics(ctx, link, message.diagnostics))) return
   }
 
-  if (!(await validateHelloModelSwitch(ctx, link, message))) return
+  const switchCheck = await validateHelloModelSwitch(ctx, link, message)
+  if (!switchCheck.ok) return
 
   const workContext = await buildWorkContextSnapshot({
     magic: ctx.options.magic,
@@ -306,6 +317,7 @@ async function completeLocalOrWorkerHello(
     isRemote: false,
     ...(message.environment === undefined ? {} : { environment: message.environment }),
     ...(ctx.options.coding === undefined ? {} : { coding: ctx.options.coding }),
+    ...(switchCheck.preloaded === undefined ? {} : { preloaded: switchCheck.preloaded }),
   })
   if (link.closed) return
 

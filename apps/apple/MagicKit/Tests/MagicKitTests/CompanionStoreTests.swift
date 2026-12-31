@@ -258,4 +258,72 @@ import Vision
     #expect(readFailed.showsInlineDetail(alongside: nil))
     #expect(!readDone.showsInlineDetail(alongside: nil))
 }
+
+@Test func sessionCatalogSignalIgnoresUnrelatedProjectionFieldsAndTracksCatalogChanges() {
+    let baseWork = NativeWork(
+        thinking: false,
+        session: "s1",
+        title: "Initial",
+        workspace: ["/ws"],
+        state: .running,
+        since: 100,
+        gen: 1,
+        affected: true,
+        archived: false,
+        canArchive: false,
+        terminalOpen: true
+    )
+    let p1 = NativeProjection(serviceInstance: "svc", revision: 1, mcpRevision: 1, accepting: true, works: [baseWork])
+    var unrelatedWork = baseWork
+    unrelatedWork.thinking = true
+    unrelatedWork.queuedInputs = 3
+    unrelatedWork.goal = NativeGoalSummary(text: "Goal", setAt: 1, status: .active, elapsedMs: 10, activeSince: 1, verdicts: [])
+    unrelatedWork.plan = NativePlanSummary(steps: [], notes: "n")
+    unrelatedWork.board = NativeBoard(collabId: "s1", tasks: [], messages: [])
+    let p2 = NativeProjection(
+        serviceInstance: "svc",
+        revision: 2,
+        mcpRevision: 9,
+        accepting: true,
+        works: [unrelatedWork],
+        scheduleSummary: ScheduleSummary(revision: 2, runningCount: 2, unreadCount: 5, faultedCount: 0),
+        evidencePaths: ["/tmp/ev"]
+    )
+    #expect(p1.sessionCatalogSignal == p2.sessionCatalogSignal)
+
+    var renamed = unrelatedWork
+    renamed.title = "Renamed"
+    let p3 = NativeProjection(serviceInstance: "svc", revision: 3, accepting: true, works: [renamed])
+    #expect(p2.sessionCatalogSignal != p3.sessionCatalogSignal)
+
+    var stopped = renamed
+    stopped.state = .idle
+    let p4 = NativeProjection(serviceInstance: "svc", revision: 4, accepting: true, works: [stopped])
+    #expect(p3.sessionCatalogSignal != p4.sessionCatalogSignal)
+
+    var noticed = stopped
+    noticed.currentNotice = AttentionItem(id: "n1", session: "s1", kind: .done, at: 50, unread: true, deliveredTo: [], fact: "f1")
+    let p5 = NativeProjection(serviceInstance: "svc", revision: 5, accepting: true, works: [noticed])
+    #expect(p4.sessionCatalogSignal != p5.sessionCatalogSignal)
+
+    let p6 = NativeProjection(
+        serviceInstance: "svc",
+        revision: 6,
+        accepting: true,
+        works: [noticed],
+        cluster: ClusterProjection(
+            nodeId: "local",
+            listen: .init(enabled: true, host: "127.0.0.1", port: 47471),
+            listening: true,
+            peers: [.init(nodeId: "peer-1", name: "Mini", paired: true, state: .online, enabled: true)]
+        )
+    )
+    #expect(p5.sessionCatalogSignal != p6.sessionCatalogSignal)
+
+    let p7 = NativeProjection(serviceInstance: "svc", revision: 7, accepting: true, works: [noticed, NativeWork(
+        session: "s2", title: "Second", workspace: ["/ws"], state: .idle, since: 200, gen: 2,
+        affected: false, archived: false, canArchive: true, terminalOpen: false
+    )])
+    #expect(p5.sessionCatalogSignal != p7.sessionCatalogSignal)
+}
 #endif

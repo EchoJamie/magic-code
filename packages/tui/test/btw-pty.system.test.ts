@@ -128,6 +128,7 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
         } catch {
           /* already exited */
         }
+        await child.exited.catch(() => {})
         try {
           pty.close()
         } catch {
@@ -217,6 +218,7 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
         } catch {
           /* already exited */
         }
+        await child.exited.catch(() => {})
         try {
           pty.close()
         } catch {
@@ -271,6 +273,7 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
           } catch {
             /* already exited */
           }
+          await child.exited.catch(() => {})
           try {
             pty.close()
           } catch {
@@ -375,6 +378,7 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
           } catch {
             /* already exited */
           }
+          await child.exited.catch(() => {})
           try {
             pty.close()
           } catch {
@@ -496,6 +500,7 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
           } catch {
             /* already exited */
           }
+          await child.exited.catch(() => {})
           try {
             pty.close()
           } catch {

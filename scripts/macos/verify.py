@@ -205,8 +205,16 @@ def bootout_label(label):
         print(f'[magic-macos] launchctl bootout error for {label}: {exc}', file=sys.stderr)
 
 
+def _room_aliases(room):
+    resolved = str(assert_isolated_room(room))
+    aliases = [resolved]
+    if resolved.startswith('/private/tmp/'):
+        aliases.append('/tmp/' + resolved[len('/private/tmp/'):])
+    return aliases
+
+
 def room_engine_pids(room):
-    room_str = str(assert_isolated_room(room))
+    aliases = _room_aliases(room)
     self_pid = os.getpid()
     found = []
     try:
@@ -222,7 +230,7 @@ def room_engine_pids(room):
             continue
         pid = int(parts[0])
         cmd = parts[1]
-        if pid == self_pid or not contains_path_boundary(cmd, room_str):
+        if pid == self_pid or not any(contains_path_boundary(cmd, alias) for alias in aliases):
             continue
         if any(token in cmd for token in ('magic-engine', 'engine.ts', 'controlled-helper.py', ' executor ')):
             found.append((pid, cmd))
@@ -230,7 +238,7 @@ def room_engine_pids(room):
 
 
 def kill_room_processes(room, *, extra_pids=()):
-    room_str = str(assert_isolated_room(room))
+    aliases = _room_aliases(room)
     targets = {pid for pid, _ in room_engine_pids(room)}
     for pid in extra_pids:
         if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
@@ -239,7 +247,7 @@ def kill_room_processes(room, *, extra_pids=()):
             cmd = subprocess.check_output(['/bin/ps', '-o', 'command=', '-p', str(pid)], text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             continue
-        if contains_path_boundary(cmd, room_str):
+        if any(contains_path_boundary(cmd, alias) for alias in aliases):
             targets.add(pid)
     if not targets:
         return

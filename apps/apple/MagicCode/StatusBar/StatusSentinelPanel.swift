@@ -9,6 +9,9 @@ struct StatusSentinelPanel: View {
     @State private var undo: CompanionReport?
     @State private var height = CGFloat(360)
     @State private var notice = TransientNotice()
+    @State private var appeared = false
+    @State private var hostVisible = false
+    private var panelVisible: Bool { appeared && hostVisible }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,6 +73,10 @@ struct StatusSentinelPanel: View {
         }
         .font(.system(size: 12, weight: .medium)).buttonStyle(.plain)
         .frame(width: 336, height: height).background(style.bg)
+        .background(WindowVisibilityObserver { hostVisible = $0 }.frame(width: 0, height: 0))
+        .environment(\.magicWindowVisible, panelVisible)
+        .onAppear { appeared = true }
+        .onDisappear { appeared = false }
     }
 
     private var line: some View { style.hairline.frame(height: 0.5) }
@@ -184,7 +191,7 @@ struct StatusSentinelPanel: View {
                             Image(systemName: "checkmark").frame(width: 28, height: 24)
                         }.accessibilityLabel(lang("归档", "Archive")).help(lang("归档", "Archive"))
                     } else {
-                        Text(Date(timeIntervalSince1970: report.startedAt / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        MagicRelativeTimeText(date: Date(timeIntervalSince1970: report.startedAt / 1000))
                             .foregroundStyle(style.muted)
                     }
                 }.frame(height: 27).padding(.horizontal, 12).onHover { hovering = $0 ? report : nil }
@@ -213,7 +220,7 @@ struct StatusSentinelPanel: View {
                             model.openTerminal(target.id, nodeId: target.nodeId, workspace: work.workspace, notice: notice)
                         } label: { Image(systemName: "terminal").frame(width: 24, height: 24) }
                         .accessibilityLabel(model.terminalActionTitle).help(model.terminalActionTitle)
-                        Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
+                        MagicElapsedTimerText(since: Date(timeIntervalSince1970: work.since / 1000))
                             .foregroundStyle(style.muted).frame(width: 48, alignment: .trailing)
                     }
                 }.frame(height: 27).padding(.horizontal, 12)

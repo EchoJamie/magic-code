@@ -314,6 +314,7 @@ test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置�
   try {
     const revisions: number[] = []
     let welcomeSeen = false
+    let title = '初始'
     let server!: ReturnType<typeof createNativeServer>
 
     server = createNativeServer({
@@ -321,7 +322,10 @@ test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置�
       store,
       accepting: () => true,
       inspect: async () => undefined,
-      works: async () => [],
+      works: async () => [{
+        session: 's1', title, workspace: ['/tmp/ws'], state: 'running', since: 1, gen: 1,
+        affected: true, archived: false, canArchive: false, terminalOpen: false,
+      }],
       sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
@@ -333,6 +337,7 @@ test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置�
         if (msg.t === 'native.projection') {
           revisions.push(msg.projection.revision)
           if (revisions.length === 1) {
+            title = '收尾窗口变更'
             // 排在 async IIFE resolve -> .catch() 与 .finally() 之间，精确命中收尾微任务窗口。
             queueMicrotask(() => server.changed('local-only'))
           }
@@ -350,11 +355,96 @@ test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置�
     for (let i = 0; i < 20 && !welcomeSeen; i++) await Promise.resolve()
     expect(welcomeSeen).toBe(true)
 
+    title = '首次变更'
     server.changed('all')
     for (let i = 0; i < 40 && revisions.length < 2; i++) await Promise.resolve()
 
     expect(revisions).toHaveLength(2)
     expect(revisions[1]!).toBeGreaterThan(revisions[0]!)
+    server.close()
+  } finally {
+    cleanup()
+  }
+})
+
+test('createNativeServer 对未变更投影按作用域去重，并保留 real change 与显式 native.refresh', async () => {
+  const { store, base, cleanup } = makeTempStore()
+  const identity = makeIdentity(base)
+  const drain = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+  try {
+    let workTitle = '进行中'
+    let clusterListening = false
+    const makeWork = (): NativeWork => ({
+      session: 's1', title: workTitle, workspace: ['/tmp/ws'], state: 'running', since: 100, gen: 1,
+      affected: true, archived: false, canArchive: false, terminalOpen: false,
+    })
+    const server = createNativeServer({
+      identity,
+      store,
+      accepting: () => true,
+      inspect: async () => undefined,
+      works: async () => [makeWork()],
+      localWorks: async () => [makeWork()],
+      cluster: () => ({ listen: { enabled: clusterListening, host: '127.0.0.1', port: 47471 }, listening: clusterListening, peers: [] }),
+      sessions: async () => ({ sessions: [] }),
+      manage: item => ({ ...item, ok: true }),
+      stop: () => {},
+    })
+
+    const localA = fakeLink()
+    const localB = fakeLink()
+    const peer = fakeLink()
+    server.receive(localA.link, {
+      t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base,
+    })
+    server.acceptClusterObserver(peer.link)
+    await drain()
+
+    const welcomeA = localA.sent.find(m => m.t === 'native.welcome')
+    const welcomePeer = peer.sent.find(m => m.t === 'native.welcome')
+    expect(welcomeA).toBeDefined()
+    expect(welcomePeer).toBeDefined()
+
+    // 连续无变更 changed() 不推进 revision，也不推送重复 native.projection
+    server.changed('all')
+    server.changed('all')
+    server.changed('local-only')
+    await drain()
+    expect(localA.sent.filter(m => m.t === 'native.projection')).toHaveLength(0)
+    expect(peer.sent.filter(m => m.t === 'native.projection')).toHaveLength(0)
+
+    // 仅 cluster 变化时：all 作用域收到新投影，local 作用域正文不变仍被去重
+    clusterListening = true
+    server.changed('all')
+    await drain()
+    const localAfterCluster = localA.sent.filter(m => m.t === 'native.projection')
+    expect(localAfterCluster).toHaveLength(1)
+    expect(localAfterCluster[0]!.t === 'native.projection' && localAfterCluster[0]!.projection.cluster?.listening).toBe(true)
+    expect(peer.sent.filter(m => m.t === 'native.projection')).toHaveLength(0)
+
+    // 真实工作变更同时推送两个作用域，并再次去重后续相同帧
+    workTitle = '已更新'
+    server.changed('all')
+    server.changed('all')
+    await drain()
+    expect(localA.sent.filter(m => m.t === 'native.projection')).toHaveLength(2)
+    expect(peer.sent.filter(m => m.t === 'native.projection')).toHaveLength(1)
+
+    // 显式 native.refresh 在无变更时仍立即回复请求方，不广播打扰其他观察者
+    server.receive(localB.link, {
+      t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base,
+    })
+    await drain()
+    const beforeRefreshA = localA.sent.filter(m => m.t === 'native.projection').length
+    const beforeRefreshB = localB.sent.filter(m => m.t === 'native.projection').length
+    server.receive(localB.link, { t: 'native.refresh' })
+    await drain()
+    expect(localB.sent.filter(m => m.t === 'native.projection')).toHaveLength(beforeRefreshB + 1)
+    expect(localA.sent.filter(m => m.t === 'native.projection')).toHaveLength(beforeRefreshA)
+    expect(peer.sent.filter(m => m.t === 'native.projection')).toHaveLength(1)
+
     server.close()
   } finally {
     cleanup()

@@ -1,3 +1,4 @@
+import AppKit
 import MagicKit
 import XCTest
 
@@ -64,5 +65,20 @@ extension NativeTests {
         ], messages: [])
         XCTAssertEqual(board.stages.map { $0.map(\.id) }, [["prepare"], ["build", "verify"], ["publish"]])
         XCTAssertEqual(board.progress, "2/4")
+    }
+
+    @MainActor func testWindowVisibilityPredicateRejectsClosedHiddenMinimizedOrOffscreen() {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 220, height: 120),
+                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        XCTAssertFalse(WindowVisibility.isVisible(nil))
+        XCTAssertFalse(WindowVisibility.isVisible(window))
+        window.orderBack(nil)
+        XCTAssertFalse(WindowVisibility.isVisible(window), "屏外窗口不应视为可见")
+        XCTAssertFalse(WindowVisibility.isVisible(window, appHidden: true))
+        window.close()
+        XCTAssertFalse(WindowVisibility.isVisible(window))
     }
 }

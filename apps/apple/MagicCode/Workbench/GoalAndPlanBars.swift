@@ -17,7 +17,7 @@ struct GoalAndPlanBars: View {
                 Text(goal.text).lineLimit(1).help(goal.text)
                 Spacer(minLength: 0)
                 if let since = goal.activeSince, goal.status == .active {
-                    Text(Date(timeIntervalSince1970: (since - goal.elapsedMs) / 1000), style: .timer)
+                    MagicElapsedTimerText(since: Date(timeIntervalSince1970: (since - goal.elapsedMs) / 1000))
                         .foregroundStyle(style.muted).fixedSize()
                 } else {
                     Text(Duration.milliseconds(goal.elapsedMs).formatted(.time(pattern: .minuteSecond))).foregroundStyle(style.muted)

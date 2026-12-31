@@ -70,6 +70,7 @@ public struct MagicStyle: Sendable {
 
 extension EnvironmentValues {
     @Entry public var magicStyle = MagicStyle(dark: true)
+    @Entry public var magicWindowVisible = true
 }
 
 private struct MagicAppearance: ViewModifier {
