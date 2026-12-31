@@ -64,6 +64,28 @@ struct EnginesView: View {
                                 approve: model.approveNearbyPairing,
                                 reject: model.rejectNearbyPairing
                             )
+                        } else if let error = model.nearbyPairingError, !error.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(style.danger)
+                                Text(error)
+                                    .foregroundStyle(style.danger)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button {
+                                    model.nearbyPairingError = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .foregroundStyle(style.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(lang("关闭", "Dismiss"))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(style.elevated, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style.hairline, lineWidth: 0.5))
                         }
                         section(lang("本机已授权设备", "Authorized Devices") + " (SPKI)") {
                             devices(cluster)
@@ -325,6 +347,7 @@ private struct EngineEditor: View {
     @Environment(\.magicStyle) private var style
     @Environment(\.dismiss) private var dismiss
     @State private var enabled = false
+    @State private var nearbyEnabled = true
     @State private var host = ""
     @State private var port = ""
     @State private var name = ""
@@ -370,6 +393,7 @@ private struct EngineEditor: View {
                 fields
                     .onChange(of: [name, address, host, port, code]) { failure = nil }
                     .onChange(of: enabled) { failure = nil }
+                    .onChange(of: nearbyEnabled) { failure = nil }
             }
             if case .device = mode { listenerStatus }
             if let failure { Text(failure).foregroundStyle(style.danger).textSelection(.enabled) }
@@ -405,6 +429,7 @@ private struct EngineEditor: View {
                 host = listen.host
                 port = String(Int(listen.port))
             }
+            if case .listen = mode { nearbyEnabled = allowNearbyPairing }
             if case .peer(let peer) = mode { name = peer.label ?? ""; address = peer.endpoint ?? "" }
             if case .device(nil) = mode, address.isEmpty {
                 let listenPort = cluster.map { Int($0.listen.port) }.flatMap { $0 > 0 ? $0 : nil } ?? 47471
@@ -457,7 +482,7 @@ private struct EngineEditor: View {
             Toggle(lang("启用监听", "Enable listener"), isOn: $enabled).toggleStyle(.switch)
             TextField(lang("监听地址", "Listen address"), text: $host)
             TextField(lang("端口", "Port"), text: $port)
-            Toggle(lang("允许附近设备配对", "Allow Nearby Device Pairing"), isOn: $allowNearbyPairing)
+            Toggle(lang("允许附近设备配对", "Allow Nearby Device Pairing"), isOn: $nearbyEnabled)
                 .toggleStyle(.switch)
             Text(lang("仅被动响应附近 iPhone/iPad 的配对请求，本机不主动探测手机。关闭后不影响已配对设备换网自动重连。",
                       "Passively accepts pairing requests from nearby iPhones/iPads; this Mac never scans for phones. Turning this off does not affect automatic reconnection for already paired devices."))
@@ -522,6 +547,7 @@ private struct EngineEditor: View {
         case .peer(let peer): action = .peerEndpoint(.init(nodeId: peer.nodeId, endpoint: endpoint, label: label))
         }
         issued = try await submit(action)
+        if case .listen = mode { allowNearbyPairing = nearbyEnabled }
         guard let issued else { dismiss(); return }
         if case .device = mode, useKeychain {
             do { try PairingKeychain.saveIssued(issued) }

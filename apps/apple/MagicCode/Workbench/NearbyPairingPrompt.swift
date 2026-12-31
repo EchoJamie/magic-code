@@ -81,6 +81,15 @@ struct NearbyPairingApprovalCard: View {
 
 struct NearbyPairingPromptHostView: View {
     let model: AppModel
+
+    var body: some View {
+        NearbyPairingPromptBody(model: model)
+            .magicAppearance(theme: model.theme, language: model.language)
+    }
+}
+
+private struct NearbyPairingPromptBody: View {
+    let model: AppModel
     @Environment(\.magicStyle) private var style
 
     var body: some View {

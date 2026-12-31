@@ -123,4 +123,26 @@ import XCTest
             }
         }
     }
+
+    func testPromptHostViewRendersReactivelyAcrossThemesAndLanguages() throws {
+        let root = try makeTempRoot()
+        let model = AppModel(validationRoot: root)
+        let hosting = NSHostingView(rootView: NearbyPairingPromptHostView(model: model))
+        hosting.frame = NSRect(x: 0, y: 0, width: 344, height: 320)
+
+        for theme in MagicTheme.allCases {
+            for lang in [MagicLanguage.zhHans, .en] {
+                for scheme in [ColorScheme.light, .dark] {
+                    model.theme = theme
+                    model.language = lang
+                    hosting.rootView = NearbyPairingPromptHostView(model: model)
+                    hosting.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+                    hosting.layoutSubtreeIfNeeded()
+                    let fit = hosting.fittingSize
+                    XCTAssertGreaterThan(fit.width, 0)
+                    XCTAssertGreaterThan(fit.height, 0)
+                }
+            }
+        }
+    }
 }

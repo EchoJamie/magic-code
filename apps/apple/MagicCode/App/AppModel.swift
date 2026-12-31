@@ -295,14 +295,12 @@ enum AppAppearance: String, CaseIterable {
                 if requestId != nil {
                     self.nearbyPairingError = nil
                     self.nearbyPromptWindow.show(
-                        content: NearbyPairingPromptHostView(model: self)
-                            .magicAppearance(theme: self.theme, language: self.language),
+                        content: NearbyPairingPromptHostView(model: self),
                         onUserClose: { [weak self] in self?.rejectNearbyPairing() }
                     )
                 } else {
                     self.nearbyPromptWindow.close()
                     self.nearbyPairingBusy = false
-                    self.nearbyPairingError = nil
                 }
             }
         }
@@ -590,6 +588,8 @@ enum AppAppearance: String, CaseIterable {
         nearbyPairing.stop()
         activeNearbyConfig = nil
         nearbyStartingSince = nil
+        nearbyPairingError = nil
+        nearbyPairingBusy = false
         nearbyPromptWindow.close()
         direct?.disconnect()
         sentinel.disconnect()
