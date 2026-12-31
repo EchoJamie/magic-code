@@ -73,7 +73,7 @@ Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速�
 | `bun run test` | 层 1 + 层 2 全部产品回归（`fast + system + e2e`，不含 `harness`） |
 | `bun run check:commit` | 当前工作区的类型检查、导入与红线检查、层 1 快速回归 |
 | `bun run check:imports` | 6 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 纯净性、写入边界与两层测试红线守护（`test/scaffold.test.ts`），并比对 MagicKit 生成协议与 macOS 终端状态样例。两者变更后执行 `bun scripts/codegen-swift-protocol.ts` 更新生成文件 |
-| Git pre-commit | **暂存快照**的依赖安装与 `check:commit`，不是工作区的重复检查 |
+| Git pre-commit | 暂存树（工作区严格一致且无依赖变更时复用仓库目录快路径，否则新建暂存快照）的离线冻结依赖校验与 `check:commit` |
 | `bun run check` | 类型检查、导入与红线检查、层 1 + 层 2 全部 TypeScript 测试 |
 | `bun run check:macos` | 重建包、原生测试与 `probe.py` 打包组件检查 |
 | `bun run check:ios` | 自动选取可用的 iPhone 和 iPad 模拟器，依次构建并测试 MagicMobile |
@@ -83,7 +83,7 @@ Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速�
 
 开发时先运行与改动有关的用例，必要检查通过后再扩大范围。代码合并前运行完整 TypeScript 回归；原生与打包变更还须完成对应平台检查，MagicKit 和共享原生协议改动需要同时验证 macOS、iPhone 与 iPad。PR 的 CI 执行 TypeScript、MagicKit 测试、Mac 测试目标编译与 iPhone／iPad 模拟器测试。完整的 Mac 签名与原生测试在本地或手动 [Build](../.github/workflows/build.yml) 中执行。仅修改文档时检查内容、链接和差异，不重复执行无关的全量测试。
 
-pre-commit 从 Git 暂存区生成独立快照，执行 `bun install --offline --frozen-lockfile --ignore-scripts`，再运行快速门禁。快照中的 workspace 依赖指向快照本身；链接工作区 `node_modules` 会让未暂存的修复掩盖暂存版本的错误。[门禁回归](../test/pre-commit.system.test.ts) 验证这条隔离边界。
+pre-commit 仅在工作区与 Git 暂存索引严格一致、无未跟踪非忽略文件、无 `assume-unchanged`/`skip-worktree`/unmerged 索引标志、未暂存 `package.json`/`bun.lock`/`bun.lockb`/`bunfig.toml`/`patches/`/`node_modules/` 变更，且本地 `node_modules` 为真实目录（非软链）并存在 `bun.lock` 时，才直接复用仓库目录执行 `bun install --offline --frozen-lockfile --ignore-scripts` 与快速门禁；其余情况一律从暂存区生成独立快照并执行离线冻结安装与快速门禁。快照中的 workspace 依赖指向快照本身；链接工作区 `node_modules` 或跳过隔离会让未暂存的修复掩盖暂存版本的错误。[门禁回归](../test/pre-commit.system.test.ts) 验证快路径与隔离边界。
 
 门禁失败时区分测试失败、暂存内容不完整、依赖与锁文件不一致、离线缓存缺失。工作区与暂存版本分别核对。按实际原因修正后重跑；测试增删按第 8 节维护规则处理。
 

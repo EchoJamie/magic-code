@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -53,9 +53,10 @@ async function fixture() {
     write('packages/value/index.ts', 'export const value = 2\n')
     write('verify.ts', [
       'import { value } from "@probe/consumer"',
-      'import { existsSync } from "node:fs"',
+      'import { existsSync, realpathSync } from "node:fs"',
       'if (value !== 2) throw new Error("STAGED_VALUE=" + value)',
       'if (existsSync("untracked.test.ts")) throw new Error("UNTRACKED_INCLUDED")',
+      'console.log("CWD=" + realpathSync(process.cwd()))',
       'console.log("STAGED_OK")',
     ].join('\n'))
     await checked('git', 'init', '--quiet')
@@ -64,12 +65,22 @@ async function fixture() {
     return {
       directory: root, write, checked,
       check: () => run('sh', '.githooks/pre-commit'),
+      commitInit: () => checked(
+        'git', '-c', 'user.name=test', '-c', 'user.email=test@example.com',
+        'commit', '--quiet', '-m', 'init',
+      ),
       dispose: () => rmSync(root, { recursive: true, force: true }),
     }
   } catch (error) {
     rmSync(root, { recursive: true, force: true })
     throw error
   }
+}
+
+function reportedCwd(output: string): string {
+  const match = output.match(/^CWD=(.+)$/m)
+  if (!match) throw new Error(`missing CWD marker in output:\n${output}`)
+  return match[1]!
 }
 
 test('workspace 依赖读取暂存版本，未暂存修改与未跟踪文件不参与提交门禁', async () => {
@@ -80,7 +91,63 @@ test('workspace 依赖读取暂存版本，未暂存修改与未跟踪文件不�
     const result = await f.check()
     expect(result.code, result.output).toBe(0)
     expect(result.output).toContain('STAGED_OK')
+    expect(reportedCwd(result.output)).not.toBe(realpathSync(f.directory))
   } finally { f.dispose() }
+})
+
+test('工作区与暂存树完全一致且无依赖变更时直接走快路径校验', async () => {
+  const f = await fixture()
+  try {
+    f.write('.gitignore', 'node_modules/\n.bun-cache/\n*.log\n')
+    await f.checked('git', 'add', '.gitignore')
+    await f.commitInit()
+    f.write('note.txt', 'clean staged change\n')
+    f.write('local.log', 'ignored file must not force snapshot\n')
+    await f.checked('git', 'add', 'note.txt')
+    const result = await f.check()
+    expect(result.code, result.output).toBe(0)
+    expect(result.output).toContain('STAGED_OK')
+    expect(reportedCwd(result.output)).toBe(realpathSync(f.directory))
+  } finally { f.dispose() }
+})
+
+test('仅存在未跟踪文件时仍回退到暂存快照', async () => {
+  const f = await fixture()
+  try {
+    await f.commitInit()
+    f.write('note.txt', 'staged\n')
+    await f.checked('git', 'add', 'note.txt')
+    f.write('draft.txt', 'untracked\n')
+    const result = await f.check()
+    expect(result.code, result.output).toBe(0)
+    expect(result.output).toContain('STAGED_OK')
+    expect(reportedCwd(result.output)).not.toBe(realpathSync(f.directory))
+  } finally { f.dispose() }
+})
+
+test('缺少 node_modules 或 node_modules 为软链时仍回退到暂存快照', async () => {
+  const f = await fixture()
+  const external = mkdtempSync(join(tmpdir(), 'magic-commit-nm-'))
+  try {
+    await f.commitInit()
+    f.write('note.txt', 'staged\n')
+    await f.checked('git', 'add', 'note.txt')
+    rmSync(join(f.directory, 'node_modules'), { recursive: true })
+    const missing = await f.check()
+    expect(missing.code, missing.output).toBe(0)
+    expect(missing.output).toContain('STAGED_OK')
+    expect(reportedCwd(missing.output)).not.toBe(realpathSync(f.directory))
+    expect(existsSync(join(f.directory, 'node_modules'))).toBe(false)
+
+    symlinkSync(external, join(f.directory, 'node_modules'))
+    const linked = await f.check()
+    expect(linked.code, linked.output).toBe(0)
+    expect(linked.output).toContain('STAGED_OK')
+    expect(reportedCwd(linked.output)).not.toBe(realpathSync(f.directory))
+  } finally {
+    rmSync(external, { recursive: true, force: true })
+    f.dispose()
+  }
 })
 
 test('工作区已修好也不能掩盖暂存的错误依赖', async () => {
