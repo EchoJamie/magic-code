@@ -47,6 +47,8 @@ export function createProjectionHub(state: ClusterSharedState): ClusterProjectio
       listen: state.network.listen,
       listening: state.listening,
       ...(state.listenError === undefined ? {} : { listenError: state.listenError }),
+      ...(state.nearbyListening ? { nearbyListening: true } : {}),
+      ...(state.nearbyRequest === undefined ? {} : { nearbyRequest: state.nearbyRequest }),
       peers: peerList,
       companions: state.network.companions?.map(({ id, name }) => ({ id, name })),
     }

@@ -169,14 +169,16 @@ public struct DiscoveredNearbyHost: Identifiable, Hashable, Sendable {
     public let hostName: String
     public let nodeId: String
     public let listenPort: Int?
+    public let protocolVersion: Int
     public let endpoint: NWEndpoint
 
     public init(serviceName: String, hostName: String, nodeId: String,
-                listenPort: Int?, endpoint: NWEndpoint) {
+                listenPort: Int?, protocolVersion: Int = 1, endpoint: NWEndpoint) {
         self.serviceName = serviceName
         self.hostName = hostName
         self.nodeId = nodeId
         self.listenPort = listenPort
+        self.protocolVersion = protocolVersion
         self.endpoint = endpoint
     }
 }
@@ -785,11 +787,13 @@ public final class NearbyPairingBrowser {
                 let nodeId = (dict["node"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let hostName = (dict["name"] ?? serviceName).trimmingCharacters(in: .whitespacesAndNewlines)
                 let listenPort = dict["port"].flatMap(Int.init)
+                let protocolVersion = dict["v"].flatMap(Int.init) ?? 1
                 let host = DiscoveredNearbyHost(
                     serviceName: serviceName,
                     hostName: hostName.isEmpty ? serviceName : hostName,
                     nodeId: nodeId,
                     listenPort: listenPort,
+                    protocolVersion: protocolVersion,
                     endpoint: result.endpoint
                 )
                 let key = host.id
@@ -825,6 +829,166 @@ public final class NearbyPairingBrowser {
 
 /// 移动端近场配对客户端。
 public enum NearbyPairingClient {
+    public static func requestPairing(to host: DiscoveredNearbyHost,
+                                      deviceName: String,
+                                      includePeerToPeer: Bool = true,
+                                      onChallenge: @MainActor @Sendable (String, String) -> Void) async throws -> PairGrantPayload {
+        if host.protocolVersion >= 2 && !host.nodeId.isEmpty {
+            let resolved = await BonjourEngineResolver.resolveServiceEndpoint(host.endpoint)
+            let fallback: String?
+            if resolved == nil {
+                fallback = await BonjourEngineResolver().resolveEndpoint(forNodeId: host.nodeId)
+            } else {
+                fallback = nil
+            }
+            guard let target = resolved ?? fallback else {
+                throw NearbyPairingError.connectionClosed
+            }
+            return try await requestPairing(
+                toWSS: target,
+                nodeId: host.nodeId,
+                deviceName: deviceName,
+                onChallenge: onChallenge
+            )
+        }
+        return try await requestPairing(
+            to: host.endpoint,
+            expectedNodeId: host.nodeId.isEmpty ? nil : host.nodeId,
+            deviceName: deviceName,
+            includePeerToPeer: includePeerToPeer,
+            onChallenge: onChallenge
+        )
+    }
+
+    public static func requestPairing(toWSS endpoint: String,
+                                      nodeId: String,
+                                      deviceName: String,
+                                      onChallenge: @MainActor @Sendable (String, String) -> Void) async throws -> PairGrantPayload {
+        let socket: NodeSocket
+        do {
+            socket = try NodeSocket(endpoint: endpoint, path: NEARBY_PAIR_PATH, pinnedNodeId: nodeId)
+        } catch {
+            throw NearbyPairingError.invalidMessage
+        }
+        defer { socket.close() }
+
+        return try await withTaskCancellationHandler {
+            var iterator = socket.messages.makeAsyncIterator()
+            let clientKey = P256.KeyAgreement.PrivateKey()
+            let clientPubData = clientKey.publicKey.rawRepresentation
+            let clientNonce = NearbyPairingCrypto.randomNonce(byteCount: 16)
+            let hello = PairHello(
+                deviceName: deviceName,
+                clientPublicKey: clientPubData.base64EncodedString(),
+                clientNonce: clientNonce.base64EncodedString()
+            )
+            do {
+                try await socket.send(JSONEncoder().encode(hello))
+            } catch let error as URLError where error.code == .noPermissionsToReadFile {
+                throw NearbyPairingError.rejected(MagicLanguage.system("对方已关闭附近设备配对", "Nearby pairing is turned off on the host"))
+            } catch {
+                throw NearbyPairingError.connectionClosed
+            }
+
+            let firstPayload: Data
+            do {
+                guard let next = try await iterator.next() else {
+                    throw NearbyPairingError.connectionClosed
+                }
+                firstPayload = next
+            } catch let error as NearbyPairingError {
+                throw error
+            } catch let error as URLError where error.code == .noPermissionsToReadFile {
+                throw NearbyPairingError.rejected(MagicLanguage.system("对方已关闭附近设备配对", "Nearby pairing is turned off on the host"))
+            } catch {
+                throw NearbyPairingError.connectionClosed
+            }
+
+            let envelope: FrameEnvelope
+            do {
+                envelope = try JSONDecoder().decode(FrameEnvelope.self, from: firstPayload)
+            } catch {
+                throw NearbyPairingError.invalidMessage
+            }
+            if envelope.type == "pair.result" {
+                let earlyResult: PairResult
+                do {
+                    earlyResult = try JSONDecoder().decode(PairResult.self, from: firstPayload)
+                } catch {
+                    throw NearbyPairingError.invalidMessage
+                }
+                guard !earlyResult.accepted else { throw NearbyPairingError.invalidMessage }
+                if earlyResult.reason == "busy" { throw NearbyPairingError.busy }
+                if earlyResult.reason == "timeout" { throw NearbyPairingError.timedOut }
+                throw NearbyPairingError.rejected(earlyResult.reason)
+            }
+            let challenge: PairChallenge
+            do {
+                challenge = try JSONDecoder().decode(PairChallenge.self, from: firstPayload)
+            } catch {
+                throw NearbyPairingError.invalidMessage
+            }
+            guard challenge.type == "pair.challenge", challenge.version == 1,
+                  let serverPubData = Data(base64Encoded: challenge.serverPublicKey),
+                  let serverNonce = Data(base64Encoded: challenge.serverNonce),
+                  serverNonce.count == 16 else {
+                throw NearbyPairingError.invalidMessage
+            }
+            guard challenge.nodeId.lowercased() == nodeId.lowercased() else {
+                throw NearbyPairingError.nodeMismatch
+            }
+
+            let transcript = NearbyPairingCrypto.transcriptHash(
+                clientPub: clientPubData, serverPub: serverPubData,
+                clientNonce: clientNonce, serverNonce: serverNonce,
+                nodeId: challenge.nodeId
+            )
+            let keys = try NearbyPairingCrypto.deriveKeys(
+                myPrivateKey: clientKey, peerPublicKeyRaw: serverPubData,
+                transcriptHash: transcript
+            )
+            await onChallenge(challenge.hostName, keys.sasCode)
+            try Task.checkCancellation()
+
+            let secondPayload: Data
+            do {
+                guard let next = try await iterator.next() else {
+                    throw NearbyPairingError.connectionClosed
+                }
+                secondPayload = next
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw NearbyPairingError.connectionClosed
+            }
+            let result: PairResult
+            do {
+                result = try JSONDecoder().decode(PairResult.self, from: secondPayload)
+            } catch {
+                throw NearbyPairingError.invalidMessage
+            }
+            guard result.type == "pair.result" else {
+                throw NearbyPairingError.invalidMessage
+            }
+            if !result.accepted {
+                if result.reason == "busy" { throw NearbyPairingError.busy }
+                if result.reason == "timeout" { throw NearbyPairingError.timedOut }
+                throw NearbyPairingError.rejected(result.reason)
+            }
+            guard let encrypted = result.encryptedPayload else {
+                throw NearbyPairingError.invalidMessage
+            }
+            let grant = try NearbyPairingCrypto.open(encrypted, key: keys.symmetricKey,
+                                                     transcriptHash: transcript)
+            guard grant.invite.nodeId.lowercased() == challenge.nodeId.lowercased() else {
+                throw NearbyPairingError.nodeMismatch
+            }
+            return grant
+        } onCancel: {
+            socket.close()
+        }
+    }
+
     public static func requestPairing(to endpoint: NWEndpoint,
                                       expectedNodeId: String?,
                                       deviceName: String,

@@ -57,7 +57,7 @@ struct EnginesView: View {
                                 Button(lang("重置配对…", "Reset Pairing…")) { perform(.pairingReset) }
                             }.padding(12).desktopRule(style.hairline, edge: .top)
                         }
-                        if let req = model.nearbyPairing.pendingRequest {
+                        if let req = model.pendingNearbyRequest {
                             NearbyPairingApprovalCard(
                                 request: req,
                                 busy: model.nearbyPairingBusy,
@@ -193,21 +193,9 @@ struct EnginesView: View {
                     .foregroundStyle(style.primary)
                 Text(nearbyStatus)
                     .font(.caption)
-                    .foregroundStyle(nearbyStatusIsWarning ? style.warn : style.muted)
+                    .foregroundStyle(style.muted)
             }
             Spacer()
-            if model.allowNearbyPairing && cluster?.listening == true && model.nearbyPairing.bonjourBlocked {
-                Button(lang("本地网络设置…", "Local Network…")) {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                .controlSize(.small)
-                Button(lang("重试", "Retry")) {
-                    model.retryNearbyPairing()
-                }
-                .controlSize(.small)
-            }
             Toggle("", isOn: Binding(get: { model.allowNearbyPairing }, set: { model.allowNearbyPairing = $0 }))
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -228,11 +216,6 @@ struct EnginesView: View {
         }
     }
 
-    private var nearbyStatusIsWarning: Bool {
-        model.allowNearbyPairing && cluster?.listening == true &&
-            (model.nearbyPairing.bonjourBlocked || model.nearbyPairing.lastError != nil)
-    }
-
     private var nearbyStatus: String {
         if !model.allowNearbyPairing {
             return lang("已关闭，不影响已配对设备换网重连", "Off; paired devices still reconnect after network changes")
@@ -240,17 +223,10 @@ struct EnginesView: View {
         if cluster?.listening != true {
             return lang("需先启用监听", "Enable the listener first")
         }
-        if model.nearbyPairing.bonjourBlocked {
-            return lang("未广播：请在「系统设置 → 隐私与安全性 → 本地网络」开启 Magic Code 后重试或重启应用",
-                        "Not broadcasting: allow Magic Code in System Settings → Privacy & Security → Local Network, then retry or relaunch")
-        }
-        if let err = model.nearbyPairing.lastError, !err.isEmpty {
-            return err
-        }
-        if model.nearbyPairing.bonjourRegistered {
+        if cluster?.nearbyListening == true {
             return lang("监听中且已向附近设备广播", "Listening and broadcasting to nearby devices")
         }
-        return lang("监听中，正在注册附近发现广播…", "Listening; registering nearby discovery broadcast…")
+        return lang("正在同步附近发现广播…", "Syncing nearby discovery broadcast…")
     }
 
     private func detail(_ text: String, color: Color) -> some View {

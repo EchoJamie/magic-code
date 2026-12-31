@@ -94,6 +94,27 @@ public final class BonjourEngineResolver: Sendable {
         }
     }
 
+    public static func resolveServiceEndpoint(_ service: NWEndpoint,
+                                              timeout: Duration = .seconds(4)) async -> String? {
+        let queue = DispatchQueue(label: "com.magiccode.bonjour-service-resolver")
+        let state = ResolverState(browser: nil)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.attach(continuation: continuation)
+                let timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    if !Task.isCancelled {
+                        state.finishWithFallback()
+                    }
+                }
+                state.attachTimer(timer)
+                Self.probe(service: service, state: state, queue: queue)
+            }
+        } onCancel: {
+            state.finish(nil)
+        }
+    }
+
     private static func probe(service: NWEndpoint, state: ResolverState, queue: DispatchQueue) {
         let key = "\(service)"
         guard state.beginProbe(key: key) else { return }
@@ -150,7 +171,7 @@ public final class BonjourEngineResolver: Sendable {
 
 private final class ResolverState: @unchecked Sendable {
     private let lock = NSLock()
-    private let browser: NWBrowser
+    private let browser: NWBrowser?
     private var continuation: CheckedContinuation<String?, Never>?
     private var timer: Task<Void, Never>?
     private var finished = false
@@ -158,7 +179,7 @@ private final class ResolverState: @unchecked Sendable {
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var fallbackEndpoint: String?
 
-    init(browser: NWBrowser) {
+    init(browser: NWBrowser?) {
         self.browser = browser
     }
 
@@ -265,7 +286,7 @@ private final class ResolverState: @unchecked Sendable {
         lock.unlock()
 
         timerToCancel?.cancel()
-        browser.cancel()
+        browser?.cancel()
         for conn in conns { conn.cancel() }
         cont?.resume(returning: value)
     }

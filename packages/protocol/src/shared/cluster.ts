@@ -7,6 +7,7 @@
 export const CLUSTER_PROTOCOL = 'magic-cluster.v1' as const
 export const CLUSTER_PATH = '/magic/cluster' as const
 export const COMPANION_PATH = '/magic/companion' as const
+export const NEARBY_PAIR_PATH = '/magic/pair' as const
 export const CLUSTER_DEFAULT_HOST = '0.0.0.0' as const
 export const CLUSTER_DEFAULT_PORT = 47471
 export const NETWORK_FILE_NAME = 'network.json' as const
@@ -157,11 +158,20 @@ export type ClusterPeerStatus = {
   readonly lastError?: string
 }
 
+export type ClusterNearbyRequest = {
+  readonly id: string
+  readonly deviceName: string
+  readonly verificationCode: string
+  readonly createdAt: number
+}
+
 export type ClusterProjection = {
   readonly nodeId?: ClusterNodeId
   readonly listen: ClusterListenConfig
   readonly listening: boolean
   readonly listenError?: string
+  readonly nearbyListening?: boolean
+  readonly nearbyRequest?: ClusterNearbyRequest
   readonly peers: readonly ClusterPeerStatus[]
   readonly companions?: readonly CompanionDevice[]
 }
@@ -284,6 +294,9 @@ export type ClusterWireMessage =
 export type ClusterAction =
   | { readonly type: 'companion.issue'; readonly name: string; readonly endpoint: string }
   | { readonly type: 'companion.revoke'; readonly id: string }
+  | { readonly type: 'nearby.configure'; readonly enabled: boolean; readonly hostName?: string }
+  | { readonly type: 'nearby.approve'; readonly requestId: string; readonly endpoints: readonly string[] }
+  | { readonly type: 'nearby.reject'; readonly requestId: string; readonly reason?: string }
   | {
       readonly type: 'listen.set'
       readonly enabled: boolean

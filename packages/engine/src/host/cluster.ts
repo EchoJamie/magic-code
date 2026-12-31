@@ -14,6 +14,7 @@ import { CLUSTER_PROTOCOL, type ClusterNodeSummary } from '@magic/protocol'
 import { defaultClusterNetworkFile } from '../state/index.ts'
 import { createClusterActionHandler } from './cluster/actions.ts'
 import { createInboundListener } from './cluster/inbound.ts'
+import { createNearbyPairingController } from './cluster/nearby-pairing.ts'
 import { createOutboundDialer } from './cluster/outbound.ts'
 import { createPeerFsm } from './cluster/peer-fsm.ts'
 import { createProjectionHub } from './cluster/projection.ts'
@@ -44,6 +45,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     lastReconciledStamp: undefined,
     listening: false,
     listenError: undefined,
+    nearbyEnabled: false,
+    nearbyHostName: options.name,
+    nearbyListening: false,
+    nearbyRequest: undefined,
     started: false,
     closed: false,
     mutationEpoch: 0,
@@ -103,12 +108,30 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     projection,
   })
 
+  const nearbyPairing = createNearbyPairingController({
+    magic: options.magic,
+    defaultHostName: options.name,
+    getNodeId: () => state.selfNodeId,
+    getListenPort: () => state.network.listen.port,
+    isEnabled: () => state.nearbyEnabled,
+    setEnabled: (enabled, hostName) => {
+      state.nearbyEnabled = enabled
+      state.nearbyHostName = hostName
+    },
+    getHostName: () => state.nearbyHostName,
+    setRequest: (request) => {
+      state.nearbyRequest = request
+    },
+    onStateChanged: () => projection.emitProjection(),
+  })
+
   const inbound = createInboundListener({
     state,
     options,
     timings,
     log,
     fsm,
+    nearbyPairing,
   })
 
   const reconciler = createClusterReconciler({
@@ -127,6 +150,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     inbound,
     reconciler,
     projection,
+    nearbyPairing,
   })
 
   const triggerWakeReconnect = (): void => {

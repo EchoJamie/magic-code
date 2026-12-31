@@ -13,6 +13,7 @@ import {
   updateClusterPeerEndpoint,
   updateCompanionPairing,
 } from '../../state/index.ts'
+import type { NearbyPairingController } from './nearby-pairing.ts'
 import type {
   ClusterActionOutcome,
   ClusterInboundListener,
@@ -30,12 +31,13 @@ export type ClusterActionHandlerDeps = {
   readonly inbound: ClusterInboundListener
   readonly reconciler: ClusterReconciler
   readonly projection: Pick<ClusterProjectionHub, 'buildProjection'>
+  readonly nearbyPairing?: NearbyPairingController
 }
 
 export function createClusterActionHandler(deps: ClusterActionHandlerDeps): {
   applyAction(action: ClusterAction): Promise<ClusterActionOutcome>
 } {
-  const { state, options, fsm, inbound, reconciler, projection } = deps
+  const { state, options, fsm, inbound, reconciler, projection, nearbyPairing } = deps
 
   return {
     async applyAction(action) {
@@ -45,6 +47,34 @@ export function createClusterActionHandler(deps: ClusterActionHandlerDeps): {
           const res = await updateCompanionPairing(options.magic, action)
           if (res.ok && state.started) await reconciler.reconcile()
           return { ...res, projection: projection.buildProjection() }
+        }
+        case 'nearby.configure': {
+          if (!nearbyPairing) {
+            return { ok: false, error: '当前服务不支持近场配对', projection: projection.buildProjection() }
+          }
+          nearbyPairing.configure(action.enabled, action.hostName)
+          await inbound.syncNearbyAdvertisement()
+          return { ok: true, projection: projection.buildProjection() }
+        }
+        case 'nearby.approve': {
+          if (!nearbyPairing) {
+            return { ok: false, error: '当前服务不支持近场配对', projection: projection.buildProjection() }
+          }
+          const res = await nearbyPairing.approve(action.requestId, action.endpoints)
+          if (!res.ok) {
+            return { ok: false, error: res.error, projection: projection.buildProjection() }
+          }
+          if (state.started) await reconciler.reconcile()
+          return { ok: true, encodedInvite: res.encodedInvite, projection: projection.buildProjection() }
+        }
+        case 'nearby.reject': {
+          if (!nearbyPairing) {
+            return { ok: false, error: '当前服务不支持近场配对', projection: projection.buildProjection() }
+          }
+          const res = nearbyPairing.reject(action.requestId, action.reason)
+          return res.ok
+            ? { ok: true, projection: projection.buildProjection() }
+            : { ok: false, error: res.error, projection: projection.buildProjection() }
         }
         case 'listen.set': {
           const res = await setClusterListen(options.magic, {

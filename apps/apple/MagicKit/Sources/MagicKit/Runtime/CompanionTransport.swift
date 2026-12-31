@@ -208,7 +208,7 @@ struct LocalEngine {
         case .pairingReset: args = ["reset-pairing"]
         case .companionIssue(let value): args = ["issue-companion", "--label", value.name, "--endpoint", value.endpoint]
         case .companionRevoke(let value): args = ["revoke-companion", value.id]
-        case .reconnect: throw URLError(.notConnectedToInternet)
+        case .nearbyConfigure, .nearbyApprove, .nearbyReject, .reconnect: throw URLError(.notConnectedToInternet)
         }
         args += ["--home", home.path]
         if let parent { args += ["--parent", parent.path] }

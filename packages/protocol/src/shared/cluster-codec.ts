@@ -8,6 +8,7 @@ import {
   type ClusterIdentityRecord,
   type ClusterInvite,
   type ClusterListenConfig,
+  type ClusterNearbyRequest,
   type ClusterNetworkFile,
   type ClusterNodeId,
   type ClusterNodeSummary,
@@ -599,6 +600,19 @@ export function decodeClusterWireMessage(
 const isBoundedString = (v: unknown, maxLen: number): v is string =>
   typeof v === 'string' && v.length <= maxLen
 
+export function isClusterNearbyRequest(v: unknown): v is ClusterNearbyRequest {
+  if (!isObject(v)) return false
+  if (!hasOnlyKeys(v, ['id', 'deviceName', 'verificationCode', 'createdAt'])) return false
+  return (
+    isBoundedString(v['id'], 128) &&
+    v['id'].length > 0 &&
+    isBoundedString(v['deviceName'], 256) &&
+    isBoundedString(v['verificationCode'], 32) &&
+    typeof v['createdAt'] === 'number' &&
+    Number.isFinite(v['createdAt'])
+  )
+}
+
 export function decodeClusterAction(v: unknown): ClusterAction | undefined {
   if (!isObject(v) || typeof v['type'] !== 'string') return undefined
 
@@ -607,6 +621,28 @@ export function decodeClusterAction(v: unknown): ClusterAction | undefined {
       return typeof v.name === 'string' && typeof v.endpoint === 'string' ? v as ClusterAction : undefined
     case 'companion.revoke':
       return typeof v.id === 'string' ? v as ClusterAction : undefined
+    case 'nearby.configure':
+      return hasOnlyKeys(v, ['type', 'enabled', 'hostName']) &&
+        typeof v['enabled'] === 'boolean' &&
+        (v['hostName'] === undefined || isBoundedString(v['hostName'], 256))
+        ? (v as ClusterAction)
+        : undefined
+    case 'nearby.approve':
+      return hasOnlyKeys(v, ['type', 'requestId', 'endpoints']) &&
+        isBoundedString(v['requestId'], 128) &&
+        v['requestId'].length > 0 &&
+        Array.isArray(v['endpoints']) &&
+        v['endpoints'].length <= 16 &&
+        v['endpoints'].every((ep) => isBoundedString(ep, 512))
+        ? (v as ClusterAction)
+        : undefined
+    case 'nearby.reject':
+      return hasOnlyKeys(v, ['type', 'requestId', 'reason']) &&
+        isBoundedString(v['requestId'], 128) &&
+        v['requestId'].length > 0 &&
+        (v['reason'] === undefined || isBoundedString(v['reason'], 256))
+        ? (v as ClusterAction)
+        : undefined
     case 'listen.set':
       return hasOnlyKeys(v, ['type', 'enabled', 'host', 'port']) &&
         typeof v['enabled'] === 'boolean' &&
@@ -689,13 +725,28 @@ export function isClusterPeerStatus(v: unknown): v is ClusterPeerStatus {
 
 export function isClusterProjection(v: unknown): v is ClusterProjection {
   if (!isObject(v)) return false
-  if (!hasOnlyKeys(v, ['nodeId', 'listen', 'listening', 'listenError', 'peers', 'companions'])) return false
+  if (
+    !hasOnlyKeys(v, [
+      'nodeId',
+      'listen',
+      'listening',
+      'listenError',
+      'nearbyListening',
+      'nearbyRequest',
+      'peers',
+      'companions',
+    ])
+  ) {
+    return false
+  }
   return (
     validCompanions(v.companions) &&
     (v['nodeId'] === undefined || isClusterNodeId(v['nodeId'])) &&
     isClusterListenConfig(v['listen']) &&
     typeof v['listening'] === 'boolean' &&
     (v['listenError'] === undefined || typeof v['listenError'] === 'string') &&
+    (v['nearbyListening'] === undefined || typeof v['nearbyListening'] === 'boolean') &&
+    (v['nearbyRequest'] === undefined || isClusterNearbyRequest(v['nearbyRequest'])) &&
     Array.isArray(v['peers']) &&
     v['peers'].every(isClusterPeerStatus)
   )

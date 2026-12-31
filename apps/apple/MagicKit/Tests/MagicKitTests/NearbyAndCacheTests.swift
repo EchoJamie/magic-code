@@ -78,6 +78,46 @@ private func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool)
     }
 }
 
+@Test func nearbyPairingCryptoMatchesCrossLanguageNodeVector() throws {
+    let clientPriv = try #require(Data(base64Encoded: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="))
+    let serverPub = try #require(Data(base64Encoded: "HxQBRr+xslH4T03b4NTNz9d6/ZhKlSDjV5QCH4MSu57smVoIsfp3BN89zAtQqWZSY/t3Eflfn4pEnFCW5HyJKw=="))
+    let clientNonce = try #require(Data(base64Encoded: "oKGio6SlpqeoqaqrrK2urw=="))
+    let serverNonce = try #require(Data(base64Encoded: "sLGys7S1tre4ubq7vL2+vw=="))
+    let nodeId = String(repeating: "c", count: 64)
+    let clientKey = try P256.KeyAgreement.PrivateKey(rawRepresentation: clientPriv)
+    let expectedClientPub = try #require(Data(base64Encoded: "UVw9brnjlrkE0/7Kf1T9zQzB6Ze/N13KUVrQpsO0A19FNr46UPMY+/mlR1kCoiFQK+8NV+CMU7LMClbxfZ+TVA=="))
+    #expect(clientKey.publicKey.rawRepresentation == expectedClientPub)
+
+    let transcript = NearbyPairingCrypto.transcriptHash(
+        clientPub: clientKey.publicKey.rawRepresentation,
+        serverPub: serverPub,
+        clientNonce: clientNonce,
+        serverNonce: serverNonce,
+        nodeId: nodeId
+    )
+    #expect(transcript.base64EncodedString() == "e1a/uBXzU3ajOhRxDi85OjMM2gjuy0QNBkFQsnU8+uU=")
+    let derived = try NearbyPairingCrypto.deriveKeys(myPrivateKey: clientKey, peerPublicKeyRaw: serverPub, transcriptHash: transcript)
+    #expect(derived.sasCode == "580 005")
+
+    let sealed = "ABEiM0RVZneImaq7QflYkTooK9JlZDu65BgtU65lKCKmlDuCjUj+L9i58hx2d4xI3q4IvicmwnpE4jlzcQfIOecJ7M34H/aE9Q+xZKJwowVDKssybw8s1BYRImVazrJsSw6U/lSSlQWLtWEgcWspbBhNh7xgo8gHGwTvz3joNEe7cv9wls3zDGdWYpO5pBH+ZFqRLqcnNV5XeSEMUwGflSFJ5eECMgXjtRK+6W7pdUlpDe7mU7y3b8BmOZ/P0bLqVwUUGnCi2ZPcC5Xgo52oagZpryoErJBj8bTQuwJttlSbl9zanKPwF55FLvybfXbjOy1v1GH7xwoe78g1OObYLtR0vcyF/Q=="
+    let opened = try NearbyPairingCrypto.open(sealed, key: derived.symmetricKey, transcriptHash: transcript)
+    #expect(opened == PairGrantPayload(
+        invite: CompanionInvite(nodeId: nodeId, endpoint: "192.168.1.10:47471", token: "tok123"),
+        hostName: "Studio",
+        endpoints: ["192.168.1.10:47471"],
+        serviceName: "Studio"
+    ))
+    let host = DiscoveredNearbyHost(
+        serviceName: "Studio",
+        hostName: "Studio",
+        nodeId: nodeId,
+        listenPort: 47471,
+        protocolVersion: 2,
+        endpoint: .hostPort(host: "127.0.0.1", port: 47471)
+    )
+    #expect(host.protocolVersion == 2)
+}
+
 @Test @MainActor func nearbyPairingLoopbackApproveRejectAndBusy() async throws {
     let advertiser = NearbyPairingAdvertiser()
     advertiser.start(nodeId: testNodeA, hostName: "Mac Studio", listenPort: 47471,

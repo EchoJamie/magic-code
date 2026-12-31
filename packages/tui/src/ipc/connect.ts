@@ -557,7 +557,7 @@ function parentOfMagic(magic: MagicHome): string {
   return basename(magic.base) === '.magic' ? dirname(magic.base) : magic.base
 }
 
-function offlineClusterArgs(action: ClusterAction): { readonly args: readonly string[]; readonly stdin?: string } {
+function offlineClusterArgs(action: ClusterAction): { readonly args: readonly string[]; readonly stdin?: string } | undefined {
   switch (action.type) {
     case 'companion.issue':
       return { args: ['issue-companion', '--endpoint', action.endpoint, '--label', action.name] }
@@ -611,6 +611,10 @@ function offlineClusterArgs(action: ClusterAction): { readonly args: readonly st
       return {
         args: ['reconnect', ...(action.nodeId === undefined ? [] : [action.nodeId])],
       }
+    case 'nearby.configure':
+    case 'nearby.approve':
+    case 'nearby.reject':
+      return undefined
   }
 }
 
@@ -734,6 +738,13 @@ export async function createStandaloneClusterPort(
         return res
       }
       const mapped = offlineClusterArgs(action)
+      if (mapped === undefined) {
+        return {
+          ok: false,
+          projection: fallback(),
+          error: 'Magic Engine 未运行，无法管理近场配对',
+        }
+      }
       const res = await runOfflineClusterCli(magic, mapped.args, fallback, options, mapped.stdin)
       emit(res.projection)
       return res

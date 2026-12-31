@@ -40,7 +40,7 @@ export type CommandsAdmissionContext =
   & Readonly<Pick<ManagerRuntimeDepsSlice, 'diagnosticLog' | 'evidencePaths' | 'now'>>
   & Readonly<Pick<ManagerExecutorsSlice, 'available' | 'control' | 'executors' | 'stopped'>>
   & Readonly<Pick<ManagerMcpSlice, 'mcpHost' | 'probed'>>
-  & Readonly<Pick<ManagerClusterSlice, 'gateway'>>
+  & Readonly<Pick<ManagerClusterSlice, 'cluster' | 'gateway'>>
   & Readonly<Pick<ManagerProjectionCapabilities, 'currentRevision' | 'runsView'>>
   & Readonly<Pick<ManagerNoticesCapabilities, 'reconcileNotice'>>
   & Readonly<Pick<ManagerPlacementCapabilities, 'retarget' | 'spawnFresh'>>
@@ -442,7 +442,12 @@ function acceptLinkWith(
       if (greeted) { link.close(); return }
       greeted = true
     }
-    if (!isRemotePeer && ctx.native.receive(link, message, () => cancelUnwatchedAuth(ctx))) return
+    if (!isRemotePeer && ctx.native.receive(link, message, () => {
+      cancelUnwatchedAuth(ctx)
+      if (!ctx.native.hasDesktopObserver) {
+        void ctx.cluster.applyAction({ type: 'nearby.configure', enabled: false })
+      }
+    })) return
     if (message.t === 'hello' && message.role === 'observer') {
       if (isRemotePeer) link.close()
       return

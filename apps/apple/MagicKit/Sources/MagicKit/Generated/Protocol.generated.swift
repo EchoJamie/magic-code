@@ -4,6 +4,7 @@ let WIRE_MESSAGE_BUDGET_BYTES = 8388608
 
 public let NATIVE_PROTOCOL: Double = 5
 public let COMPANION_PATH = "/magic/companion"
+public let NEARBY_PAIR_PATH = "/magic/pair"
 
 public struct CompanionRequestCompanionPushRegister: Codable, Hashable, Sendable {
     public var request: String
@@ -1611,6 +1612,33 @@ public struct ClusterActionCompanionRevoke: Codable, Hashable, Sendable {
     }
 }
 
+public struct ClusterActionNearbyConfigure: Codable, Hashable, Sendable {
+    public var enabled: Bool
+    public var hostName: String?
+    public init(enabled: Bool, hostName: String? = nil) {
+        self.enabled = enabled
+        self.hostName = hostName
+    }
+}
+
+public struct ClusterActionNearbyApprove: Codable, Hashable, Sendable {
+    public var requestId: String
+    public var endpoints: [String]
+    public init(requestId: String, endpoints: [String]) {
+        self.requestId = requestId
+        self.endpoints = endpoints
+    }
+}
+
+public struct ClusterActionNearbyReject: Codable, Hashable, Sendable {
+    public var requestId: String
+    public var reason: String?
+    public init(requestId: String, reason: String? = nil) {
+        self.requestId = requestId
+        self.reason = reason
+    }
+}
+
 public struct ClusterActionListenSet: Codable, Hashable, Sendable {
     public var enabled: Bool
     public var host: String?
@@ -1709,6 +1737,9 @@ public struct ClusterActionReconnect: Codable, Hashable, Sendable {
 public enum ClusterAction: Codable, Hashable, Sendable {
     case companionIssue(ClusterActionCompanionIssue)
     case companionRevoke(ClusterActionCompanionRevoke)
+    case nearbyConfigure(ClusterActionNearbyConfigure)
+    case nearbyApprove(ClusterActionNearbyApprove)
+    case nearbyReject(ClusterActionNearbyReject)
     case listenSet(ClusterActionListenSet)
     case inviteExport(ClusterActionInviteExport)
     case inviteImport(ClusterActionInviteImport)
@@ -1723,6 +1754,9 @@ public enum ClusterAction: Codable, Hashable, Sendable {
         switch try c.decode(String.self, forKey: .type) {
         case "companion.issue": self = .companionIssue(try ClusterActionCompanionIssue(from: decoder))
         case "companion.revoke": self = .companionRevoke(try ClusterActionCompanionRevoke(from: decoder))
+        case "nearby.configure": self = .nearbyConfigure(try ClusterActionNearbyConfigure(from: decoder))
+        case "nearby.approve": self = .nearbyApprove(try ClusterActionNearbyApprove(from: decoder))
+        case "nearby.reject": self = .nearbyReject(try ClusterActionNearbyReject(from: decoder))
         case "listen.set": self = .listenSet(try ClusterActionListenSet(from: decoder))
         case "invite.export": self = .inviteExport(try ClusterActionInviteExport(from: decoder))
         case "invite.import": self = .inviteImport(try ClusterActionInviteImport(from: decoder))
@@ -1742,6 +1776,15 @@ public enum ClusterAction: Codable, Hashable, Sendable {
             try payload.encode(to: encoder)
         case .companionRevoke(let payload):
             try c.encode("companion.revoke", forKey: .type)
+            try payload.encode(to: encoder)
+        case .nearbyConfigure(let payload):
+            try c.encode("nearby.configure", forKey: .type)
+            try payload.encode(to: encoder)
+        case .nearbyApprove(let payload):
+            try c.encode("nearby.approve", forKey: .type)
+            try payload.encode(to: encoder)
+        case .nearbyReject(let payload):
+            try c.encode("nearby.reject", forKey: .type)
             try payload.encode(to: encoder)
         case .listenSet(let payload):
             try c.encode("listen.set", forKey: .type)
@@ -3804,6 +3847,19 @@ public struct ClusterListenConfig: Codable, Hashable, Sendable {
     }
 }
 
+public struct ClusterNearbyRequest: Codable, Hashable, Sendable {
+    public var id: String
+    public var deviceName: String
+    public var verificationCode: String
+    public var createdAt: Double
+    public init(id: String, deviceName: String, verificationCode: String, createdAt: Double) {
+        self.id = id
+        self.deviceName = deviceName
+        self.verificationCode = verificationCode
+        self.createdAt = createdAt
+    }
+}
+
 public enum ClusterPeerConnectionState: String, CaseIterable, Codable, Hashable, Sendable {
     case offline = "offline"
     case connecting = "connecting"
@@ -3875,13 +3931,17 @@ public struct ClusterProjection: Codable, Hashable, Sendable {
     public var listen: ClusterListenConfig
     public var listening: Bool
     public var listenError: String?
+    public var nearbyListening: Bool?
+    public var nearbyRequest: ClusterNearbyRequest?
     public var peers: [ClusterPeerStatus]
     public var companions: [CompanionDevice]?
-    public init(nodeId: String? = nil, listen: ClusterListenConfig, listening: Bool, listenError: String? = nil, peers: [ClusterPeerStatus], companions: [CompanionDevice]? = nil) {
+    public init(nodeId: String? = nil, listen: ClusterListenConfig, listening: Bool, listenError: String? = nil, nearbyListening: Bool? = nil, nearbyRequest: ClusterNearbyRequest? = nil, peers: [ClusterPeerStatus], companions: [CompanionDevice]? = nil) {
         self.nodeId = nodeId
         self.listen = listen
         self.listening = listening
         self.listenError = listenError
+        self.nearbyListening = nearbyListening
+        self.nearbyRequest = nearbyRequest
         self.peers = peers
         self.companions = companions
     }

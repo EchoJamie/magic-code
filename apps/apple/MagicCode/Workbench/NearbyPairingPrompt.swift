@@ -94,7 +94,7 @@ private struct NearbyPairingPromptBody: View {
 
     var body: some View {
         Group {
-            if let request = model.nearbyPairing.pendingRequest {
+            if let request = model.pendingNearbyRequest {
                 NearbyPairingApprovalCard(
                     request: request,
                     busy: model.nearbyPairingBusy,

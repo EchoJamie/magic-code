@@ -20,7 +20,7 @@ struct StatusSentinelPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if case .fault(let error) = model.phase { Text(error).foregroundStyle(style.danger).padding(10) }
-                    if let req = model.nearbyPairing.pendingRequest {
+                    if let req = model.pendingNearbyRequest {
                         NearbyPairingApprovalCard(
                             request: req,
                             busy: model.nearbyPairingBusy,

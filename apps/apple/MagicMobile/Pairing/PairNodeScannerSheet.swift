@@ -667,12 +667,10 @@ struct AddEngineSheet: View {
         showScanner = false
         phase = .connecting(label: host.hostName)
         let deviceName = UIDevice.current.name
-        let expectedNodeId = host.nodeId.isEmpty ? nil : host.nodeId
         pairingTask = Task {
             do {
                 let grant = try await NearbyPairingClient.requestPairing(
-                    to: host.endpoint,
-                    expectedNodeId: expectedNodeId,
+                    to: host,
                     deviceName: deviceName,
                     onChallenge: { hostName, code in
                         phase = .verifying(host: host, hostName: hostName, code: code)

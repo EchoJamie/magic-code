@@ -30,21 +30,39 @@ enum AppAppearance: String, CaseIterable {
     let defaults: UserDefaults
     let isValidation: Bool
     let notifications: NotificationCoordinator?
-    private struct NearbyConfig: Equatable {
-        let nodeId: String
+    private struct NearbySyncConfig: Equatable {
+        let serviceInstance: String
+        let enabled: Bool
         let hostName: String
-        let port: Int
     }
 
     private let fileLog = DiagnosticFileLog()
     private var serviceTask: Task<Void, Never>?
-    let nearbyPairing = NearbyPairingAdvertiser()
     var nearbyPairingBusy = false
     var nearbyPairingError: String?
-    @ObservationIgnored private var activeNearbyConfig: NearbyConfig?
-    @ObservationIgnored private var nearbyStartingSince: Date?
+    @ObservationIgnored private var lastSyncedNearbyConfig: NearbySyncConfig?
+    @ObservationIgnored private var nearbySyncInFlight: NearbySyncConfig?
+    @ObservationIgnored private var presentedNearbyRequestId: String?
     @ObservationIgnored private var nearbyPromptWindow = NearbyPairingPromptWindow()
-    @ObservationIgnored private var nearbyObserveTask: Task<Void, Never>?
+
+    var pendingNearbyRequest: PendingNearbyPairRequest? {
+        guard let req = sentinel.projection?.cluster?.nearbyRequest,
+              let id = UUID(uuidString: req.id) else { return nil }
+        return PendingNearbyPairRequest(
+            id: id,
+            deviceName: req.deviceName,
+            verificationCode: req.verificationCode,
+            createdAt: Date(timeIntervalSince1970: req.createdAt / 1000)
+        )
+    }
+
+    var pendingNearbyRequestId: String? {
+        sentinel.projection?.cluster?.nearbyRequest?.id
+    }
+
+    var nearbyListening: Bool {
+        sentinel.projection?.cluster?.nearbyListening == true
+    }
     var base: URL
     var phase: Phase = .starting {
         didSet {
@@ -257,113 +275,113 @@ enum AppAppearance: String, CaseIterable {
         notifications?.observe(snapshot, identity: identity)
         if fresh { Task { await notifications?.reconcile() } }
         syncNearbyPairing()
+        syncNearbyPromptWindow()
         updateBadge()
     }
 
     func syncNearbyPairing() {
-        guard !isValidation, engineReady, !sentinel.isRemote, allowNearbyPairing,
-              let cluster = sentinel.projection?.cluster, cluster.listening,
-              let nodeId = cluster.nodeId, !nodeId.isEmpty else {
-            nearbyPairing.stop()
-            activeNearbyConfig = nil
-            nearbyStartingSince = nil
+        guard !isValidation, engineReady, !sentinel.isRemote,
+              let serviceInstance = sentinel.identity?.serviceInstance else {
+            lastSyncedNearbyConfig = nil
+            nearbySyncInFlight = nil
+            presentedNearbyRequestId = nil
             nearbyPromptWindow.close()
             return
         }
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        let port = Int(cluster.listen.port)
-        let config = NearbyConfig(nodeId: nodeId, hostName: hostName, port: port)
-        let starting = activeNearbyConfig == config
-            && !nearbyPairing.active
-            && nearbyPairing.lastError == nil
-            && nearbyStartingSince.map { Date().timeIntervalSince($0) < 2 } == true
-        if activeNearbyConfig != config || (!nearbyPairing.active && !starting) {
-            activeNearbyConfig = config
-            nearbyStartingSince = Date()
-            nearbyPairing.start(nodeId: nodeId, hostName: hostName, listenPort: port)
+        let desired = NearbySyncConfig(
+            serviceInstance: serviceInstance,
+            enabled: allowNearbyPairing,
+            hostName: hostName
+        )
+        if lastSyncedNearbyConfig == desired || nearbySyncInFlight == desired {
+            return
+        }
+        nearbySyncInFlight = desired
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.sentinel.localCluster(
+                    .nearbyConfigure(.init(enabled: desired.enabled, hostName: desired.hostName))
+                )
+                if self.sentinel.identity?.serviceInstance == desired.serviceInstance {
+                    self.lastSyncedNearbyConfig = desired
+                }
+            } catch {
+                if self.nearbySyncInFlight == desired {
+                    self.lastSyncedNearbyConfig = nil
+                }
+            }
+            if self.nearbySyncInFlight == desired {
+                self.nearbySyncInFlight = nil
+            }
         }
     }
 
-    func retryNearbyPairing() {
-        activeNearbyConfig = nil
-        nearbyStartingSince = nil
-        syncNearbyPairing()
-    }
-
-    private func startNearbyObservation() {
-        guard !isValidation, nearbyObserveTask == nil else { return }
-        nearbyObserveTask = Task { [weak self] in
-            let stream = Observations { [weak self] in
-                self?.nearbyPairing.pendingRequest?.id
-            }
-            for await requestId in stream {
-                guard !Task.isCancelled, let self else { break }
-                if requestId != nil {
-                    self.nearbyPairingError = nil
-                    self.nearbyPromptWindow.show(
-                        content: NearbyPairingPromptHostView(model: self),
-                        onUserClose: { [weak self] in self?.rejectNearbyPairing() }
-                    )
-                } else {
-                    self.nearbyPromptWindow.close()
-                    self.nearbyPairingBusy = false
-                }
-            }
+    private func syncNearbyPromptWindow() {
+        guard !isValidation else { return }
+        let requestId = pendingNearbyRequestId
+        guard requestId != presentedNearbyRequestId else { return }
+        presentedNearbyRequestId = requestId
+        if requestId != nil {
+            nearbyPairingError = nil
+            nearbyPairingBusy = false
+            nearbyPromptWindow.show(
+                content: NearbyPairingPromptHostView(model: self),
+                onUserClose: { [weak self] in self?.rejectNearbyPairing() }
+            )
+        } else {
+            nearbyPromptWindow.close()
+            nearbyPairingBusy = false
         }
     }
 
     func approveNearbyPairing() {
         guard !nearbyPairingBusy,
               let cluster = sentinel.projection?.cluster,
-              let req = nearbyPairing.pendingRequest else { return }
+              let req = cluster.nearbyRequest else { return }
         let requestId = req.id
         nearbyPairingBusy = true
         nearbyPairingError = nil
-        let previousError = nearbyPairing.lastError
+        let port = Int(cluster.listen.port)
+        let candidates = LocalAddressCollector.candidates(port: port)
+        let primary = candidates.first ?? "127.0.0.1:\(port)"
         Task { [weak self] in
             guard let self else { return }
-            var grantError: String?
-            await nearbyPairing.approve { [weak self] in
-                guard let self else { throw NearbyPairingError.connectionClosed }
-                do {
-                    let port = Int(cluster.listen.port)
-                    let candidates = LocalAddressCollector.candidates(port: port)
-                    let primary = candidates.first ?? "127.0.0.1:\(port)"
-                    let (_, encoded) = try await self.sentinel.localCluster(
-                        .companionIssue(.init(name: req.deviceName, endpoint: primary))
-                    )
-                    guard let encoded else { throw NearbyPairingError.invalidMessage }
-                    let invite = try JSONDecoder().decode(CompanionInvite.self, from: Data(encoded.utf8))
-                    if !self.isValidation { try? PairingKeychain.saveIssued(encoded) }
-                    let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-                    return PairGrantPayload(
-                        invite: invite,
-                        hostName: hostName,
-                        endpoints: candidates.isEmpty ? [primary] : candidates,
-                        serviceName: hostName
-                    )
-                } catch {
-                    grantError = error.localizedDescription
-                    throw error
+            var failure: String?
+            do {
+                let (_, encoded) = try await self.sentinel.localCluster(
+                    .nearbyApprove(.init(requestId: requestId, endpoints: candidates.isEmpty ? [primary] : candidates))
+                )
+                if !self.isValidation, let encoded {
+                    try? PairingKeychain.saveIssued(encoded)
                 }
+            } catch {
+                failure = error.localizedDescription
             }
-            let failure = grantError ?? (nearbyPairing.lastError != previousError ? nearbyPairing.lastError : nil)
-            if nearbyPairing.pendingRequest == nil || nearbyPairing.pendingRequest?.id == requestId {
-                nearbyPairingBusy = false
+            if self.pendingNearbyRequestId == nil || self.pendingNearbyRequestId == requestId {
+                self.nearbyPairingBusy = false
                 if let failure {
-                    nearbyPairingError = failure
+                    self.nearbyPairingError = failure
                 }
             }
             if let failure {
-                integrationNote.show(failure, isError: true)
+                self.integrationNote.show(failure, isError: true)
             }
         }
     }
 
     func rejectNearbyPairing() {
-        nearbyPairing.reject()
+        guard let requestId = pendingNearbyRequestId else {
+            nearbyPairingError = nil
+            nearbyPairingBusy = false
+            return
+        }
         nearbyPairingError = nil
         nearbyPairingBusy = false
+        Task { [weak self] in
+            _ = try? await self?.sentinel.localCluster(.nearbyReject(.init(requestId: requestId, reason: nil)))
+        }
     }
 
     var works: [NativeWork] { sentinel.projection?.works ?? [] }
@@ -381,14 +399,13 @@ enum AppAppearance: String, CaseIterable {
     var unreadCount: Int { sentinel.unreadCount }
     var mark: MenuMark {
         if case .fault = phase { return .attention }
-        if nearbyPairing.pendingRequest != nil || phase == .unreachable || !urgent.isEmpty || works.contains(where: { $0.goal?.verdicts.last?.cause == .needsYou && $0.goal?.status == .paused }) || (sentinel.projection?.scheduleSummary?.faultedCount ?? 0) > 0 ||
+        if pendingNearbyRequestId != nil || phase == .unreachable || !urgent.isEmpty || works.contains(where: { $0.goal?.verdicts.last?.cause == .needsYou && $0.goal?.status == .paused }) || (sentinel.projection?.scheduleSummary?.faultedCount ?? 0) > 0 ||
             sentinel.projection?.cluster?.peers.contains(where: { $0.state == .attention }) == true { return .attention }
         return active.isEmpty && (sentinel.projection?.scheduleSummary?.runningCount ?? 0) == 0 ? .idle : .active
     }
 
     func start() {
         updateAppearance()
-        startNearbyObservation()
         control(CommandLine.arguments.contains("--settings") ? "status" : "start", startup: true)
         Task { await notifications?.refreshAuthorization() }
     }
@@ -589,11 +606,9 @@ enum AppAppearance: String, CaseIterable {
 
     func close() async {
         serviceTask?.cancel()
-        nearbyObserveTask?.cancel()
-        nearbyObserveTask = nil
-        nearbyPairing.stop()
-        activeNearbyConfig = nil
-        nearbyStartingSince = nil
+        lastSyncedNearbyConfig = nil
+        nearbySyncInFlight = nil
+        presentedNearbyRequestId = nil
         nearbyPairingError = nil
         nearbyPairingBusy = false
         nearbyPromptWindow.close()

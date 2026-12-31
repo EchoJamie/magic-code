@@ -9,6 +9,7 @@ import {
   type ClusterErrorCode,
   type ClusterInvite,
   type ClusterListenConfig,
+  type ClusterNearbyRequest,
   type ClusterNetworkFile,
   type ClusterNodeId,
   type ClusterNodeSummary,
@@ -115,6 +116,7 @@ export type ClusterResolvedTimings = {
 export type InboundSocketData = {
   readonly connId: number
   readonly deviceId?: string
+  readonly kind?: 'nearby-pair'
 }
 
 export type ActiveConnection = {
@@ -182,6 +184,10 @@ export type ClusterSharedState = {
   lastReconciledStamp: string | null | undefined
   listening: boolean
   listenError: string | undefined
+  nearbyEnabled: boolean
+  nearbyHostName: string
+  nearbyListening: boolean
+  nearbyRequest: ClusterNearbyRequest | undefined
   started: boolean
   closed: boolean
   mutationEpoch: number
@@ -232,6 +238,7 @@ export type ClusterOutboundDialer = {
 
 export type ClusterInboundListener = {
   sync(): Promise<void>
+  syncNearbyAdvertisement(): Promise<void>
   stop(): Promise<void>
   revokeMissingCompanions(): void
   dropAllInbound(code: number, reason: string): void

@@ -335,6 +335,14 @@ export async function applyOfflineClusterAction(
     case 'companion.issue':
     case 'companion.revoke':
       return { ...await updateCompanionPairing(magic, action), projection: current() }
+    case 'nearby.configure':
+    case 'nearby.approve':
+    case 'nearby.reject':
+      return {
+        ok: false,
+        error: 'Magic Engine 未运行，无法管理近场配对',
+        projection: current(),
+      }
     case 'listen.set': {
       const res = await setClusterListen(magic, {
         enabled: action.enabled,

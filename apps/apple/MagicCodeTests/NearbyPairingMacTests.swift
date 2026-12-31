@@ -17,37 +17,32 @@ import XCTest
     func testAllowNearbyPairingDefaultPersistenceAndValidationGuard() throws {
         let root = try makeTempRoot()
         let model = AppModel(validationRoot: root)
-        addTeardownBlock {
-            model.nearbyPairing.stop()
-        }
 
         XCTAssertTrue(model.allowNearbyPairing)
-        XCTAssertFalse(model.nearbyPairing.active)
+        XCTAssertFalse(model.nearbyListening)
+        XCTAssertNil(model.pendingNearbyRequest)
 
         model.allowNearbyPairing = false
         XCTAssertEqual(model.defaults.object(forKey: "allowNearbyPairing") as? Bool, false)
-        XCTAssertFalse(model.nearbyPairing.active)
+        XCTAssertFalse(model.nearbyListening)
 
         model.allowNearbyPairing = true
         XCTAssertEqual(model.defaults.object(forKey: "allowNearbyPairing") as? Bool, true)
         model.syncNearbyPairing()
-        XCTAssertFalse(model.nearbyPairing.active)
+        XCTAssertFalse(model.nearbyListening)
 
-        // When phase leaves ready (listener off), advertiser stays inactive.
+        // When phase leaves ready (listener off), nearby listening stays false.
         model.phase = .stopped
         model.syncNearbyPairing()
-        XCTAssertFalse(model.nearbyPairing.active)
+        XCTAssertFalse(model.nearbyListening)
+        XCTAssertNil(model.pendingNearbyRequest)
 
         // Persisted value survives reloading from the same UserDefaults suite.
         model.allowNearbyPairing = false
         let reloaded = AppModel(validationRoot: root)
         XCTAssertFalse(reloaded.allowNearbyPairing)
-        XCTAssertFalse(reloaded.nearbyPairing.active)
-
-        reloaded.retryNearbyPairing()
-        XCTAssertFalse(reloaded.nearbyPairing.active)
-        XCTAssertFalse(reloaded.nearbyPairing.bonjourRegistered)
-        XCTAssertFalse(reloaded.nearbyPairing.bonjourBlocked)
+        XCTAssertFalse(reloaded.nearbyListening)
+        XCTAssertNil(reloaded.pendingNearbyRequest)
     }
 
     func testPromptWindowDoesNotChangeLongLivedWindowsActivationPolicy() {
