@@ -173,6 +173,80 @@ private func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool)
     }
 }
 
+@Test @MainActor func nearbyPairingClientCancelMidVerificationClearsPendingRequest() async throws {
+    let advertiser = NearbyPairingAdvertiser()
+    advertiser.start(nodeId: testNodeA, hostName: "Mac Studio", listenPort: 47471,
+                     includePeerToPeer: false, advertiseBonjour: false)
+    defer { advertiser.stop() }
+    try await waitUntil { advertiser.active && advertiser.port != nil }
+    let rawPort = try #require(advertiser.port)
+    let port = try #require(NWEndpoint.Port(rawValue: rawPort))
+    let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
+
+    var challenged = false
+    let cancelledTask = Task {
+        try await NearbyPairingClient.requestPairing(
+            to: endpoint, expectedNodeId: testNodeA, deviceName: "iPhone", includePeerToPeer: false
+        ) { _, _ in
+            challenged = true
+        }
+    }
+    try await waitUntil { advertiser.pendingRequest != nil && challenged }
+    cancelledTask.cancel()
+    _ = try? await cancelledTask.value
+
+    try await waitUntil(timeout: .seconds(1)) { advertiser.pendingRequest == nil }
+
+    let expectedGrant = PairGrantPayload(
+        invite: CompanionInvite(nodeId: testNodeA, endpoint: "192.168.1.20:47471", token: "tok-after-cancel"),
+        hostName: "Mac Studio",
+        endpoints: ["192.168.1.20:47471"],
+        serviceName: "Mac Studio"
+    )
+    let nextTask = Task {
+        try await NearbyPairingClient.requestPairing(
+            to: endpoint, expectedNodeId: testNodeA, deviceName: "iPad", includePeerToPeer: false
+        ) { _, _ in }
+    }
+    try await waitUntil { advertiser.pendingRequest?.deviceName == "iPad" }
+    await advertiser.approve { expectedGrant }
+    #expect(try await nextTask.value == expectedGrant)
+}
+
+@Test @MainActor func nearbyPairingStalledClientHitsHandshakeTimeoutAndUnblocksNext() async throws {
+    let advertiser = NearbyPairingAdvertiser()
+    advertiser.start(nodeId: testNodeA, hostName: "Mac Studio", listenPort: 47471,
+                     includePeerToPeer: false, advertiseBonjour: false,
+                     handshakeTimeout: .milliseconds(150))
+    defer { advertiser.stop() }
+    try await waitUntil { advertiser.active && advertiser.port != nil }
+    let rawPort = try #require(advertiser.port)
+    let port = try #require(NWEndpoint.Port(rawValue: rawPort))
+    let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
+
+    let stalled = NWConnection(to: endpoint, using: .tcp)
+    stalled.start(queue: DispatchQueue(label: "com.magiccode.test-stalled"))
+    defer { stalled.cancel() }
+
+    // Wait past handshake timeout so the 0-byte stalled connection is evicted.
+    try await Task.sleep(for: .milliseconds(350))
+
+    let expectedGrant = PairGrantPayload(
+        invite: CompanionInvite(nodeId: testNodeA, endpoint: "192.168.1.20:47471", token: "tok-after-stall"),
+        hostName: "Mac Studio",
+        endpoints: ["192.168.1.20:47471"],
+        serviceName: "Mac Studio"
+    )
+    let nextTask = Task {
+        try await NearbyPairingClient.requestPairing(
+            to: endpoint, expectedNodeId: testNodeA, deviceName: "iPhone", includePeerToPeer: false
+        ) { _, _ in }
+    }
+    try await waitUntil { advertiser.pendingRequest?.deviceName == "iPhone" }
+    await advertiser.approve { expectedGrant }
+    #expect(try await nextTask.value == expectedGrant)
+}
+
 @Test func pairedEngineCatalogUpsertSwitchMergeRemoveAndMigration() {
     let legacy = CompanionInvite(nodeId: testNodeA, endpoint: "100.64.0.2:47471", token: "tok-a")
     var catalog = PairedEngineCatalog.migrated(from: legacy)
@@ -214,6 +288,31 @@ private func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool)
     catalog.remove(nodeId: testNodeB)
     #expect(catalog.activeNodeId == testNodeA)
     #expect(catalog.engines.map(\.nodeId) == [testNodeA])
+
+    // Fallback endpoint cap keeps durable (.local + Tailscale CGNAT) and evicts excess LAN IPs
+    let capped = PairedEngine(
+        nodeId: testNodeA,
+        name: "Studio",
+        token: "tok-cap",
+        endpoint: "192.168.1.99:47471",
+        fallbackEndpoints: [
+            "192.168.1.10:47471",
+            "192.168.1.11:47471",
+            "192.168.1.12:47471",
+            "192.168.1.13:47471",
+            "studio.local:47471",
+            "100.88.1.2:47471",
+            "192.168.1.14:47471"
+        ]
+    )
+    #expect(capped.fallbackEndpoints.count == PairedEngine.maxFallbackEndpoints)
+    #expect(capped.fallbackEndpoints == [
+        "studio.local:47471",
+        "100.88.1.2:47471",
+        "192.168.1.10:47471",
+        "192.168.1.11:47471",
+        "192.168.1.12:47471"
+    ])
 }
 
 @Test func localAddressCollectorRanksDeduplicatesAndFilters() {
@@ -238,6 +337,8 @@ private func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool)
     ])
     #expect(LocalAddressCollector.rankEndpoints(interfaces: interfaces, localHostName: "192.168.1.15", port: 47471)
         .contains("192.168.1.15.local:47471") == false)
+    let fqdnRanked = LocalAddressCollector.rankEndpoints(interfaces: [], localHostName: "Mac-Studio.corp.example.com", port: 47471)
+    #expect(fqdnRanked == ["Mac-Studio.local:47471"])
     #expect(LocalAddressCollector.rankEndpoints(interfaces: interfaces, localHostName: "localhost", port: 0).isEmpty)
 }
 

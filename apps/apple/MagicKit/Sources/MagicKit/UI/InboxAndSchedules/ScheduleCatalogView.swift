@@ -3,11 +3,15 @@ import SwiftUI
 @MainActor @Observable public final class ScheduleHistory {
     public struct Query: Equatable {
         let target: DesktopTarget?
+        let gateway: String?
+        let connected: Bool
         let summary: ScheduleSummary?
         let nodes: Set<String>?
 
         @MainActor public init(target: DesktopTarget? = nil, store: CompanionStore) {
             self.target = target
+            gateway = store.activeGatewayId
+            connected = store.connected
             nodes = store.projection?.directoryNodes
             summary = store.projection?.scheduleSummary
         }

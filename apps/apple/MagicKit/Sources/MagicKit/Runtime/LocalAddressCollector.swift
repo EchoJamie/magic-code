@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+#if os(macOS)
+import SystemConfiguration
+#endif
 
 public struct NetworkInterfaceAddress: Hashable, Sendable {
     public let name: String
@@ -78,6 +81,11 @@ public enum LocalAddressCollector {
     }
 
     private static func currentLocalHostName() -> String? {
+        #if os(macOS)
+        if let local = SCDynamicStoreCopyLocalHostName(nil) as String?, !local.isEmpty {
+            return local
+        }
+        #endif
         var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
         guard gethostname(&buffer, buffer.count) == 0 else { return nil }
         return decodeCString(buffer)
@@ -94,10 +102,15 @@ public enum LocalAddressCollector {
         let lower = host.lowercased()
         if lower == "localhost" || lower == "localhost.local" { return nil }
         if isIPAddress(host) { return nil }
-        if !lower.hasSuffix(".local") {
-            host += ".local"
+        if lower.hasSuffix(".local") {
+            return host
         }
-        return host
+        if let dot = host.firstIndex(of: ".") {
+            let label = String(host[..<dot])
+            guard !label.isEmpty, label.lowercased() != "localhost" else { return nil }
+            return "\(label).local"
+        }
+        return "\(host).local"
     }
 
     private static func isIPAddress(_ value: String) -> Bool {

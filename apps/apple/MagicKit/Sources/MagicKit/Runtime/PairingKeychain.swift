@@ -4,6 +4,8 @@ import Security
 
 /// 已配对直连引擎及其已知可达地址。
 public struct PairedEngine: Codable, Hashable, Sendable, Identifiable {
+    public static let maxFallbackEndpoints = 5
+
     public var id: String { nodeId }
     public var nodeId: String
     public var name: String
@@ -31,7 +33,7 @@ public struct PairedEngine: Codable, Hashable, Sendable, Identifiable {
         self.name = name
         self.token = token
         self.endpoint = primary
-        self.fallbackEndpoints = PairedEngine.dedupeEndpoints(fallbackEndpoints, excluding: primary)
+        self.fallbackEndpoints = PairedEngine.boundedFallbacks(fallbackEndpoints, excluding: primary)
         self.serviceName = serviceName
         self.lastConnectedAt = lastConnectedAt
     }
@@ -46,6 +48,25 @@ public struct PairedEngine: Codable, Hashable, Sendable, Identifiable {
         self.init(nodeId: invite.nodeId, name: derivedName, token: invite.token,
                   endpoint: invite.endpoint, fallbackEndpoints: fallbackEndpoints,
                   serviceName: serviceName, lastConnectedAt: lastConnectedAt)
+    }
+
+    static func boundedFallbacks(_ endpoints: [String], excluding primary: String) -> [String] {
+        let deduped = dedupeEndpoints(endpoints, excluding: primary)
+        guard deduped.count > maxFallbackEndpoints else { return deduped }
+        let durable = deduped.filter(isDurableEndpoint)
+        if durable.count >= maxFallbackEndpoints {
+            return Array(durable.prefix(maxFallbackEndpoints))
+        }
+        let ephemeral = deduped.filter { !isDurableEndpoint($0) }
+        return durable + Array(ephemeral.prefix(maxFallbackEndpoints - durable.count))
+    }
+
+    private static func isDurableEndpoint(_ endpoint: String) -> Bool {
+        let host = URL(string: "wss://\(endpoint)")?.host ?? endpoint
+        let lower = host.lowercased()
+        if lower.hasSuffix(".local") { return true }
+        let parts = lower.split(separator: ".").compactMap { UInt8($0) }
+        return parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
     }
 
     static func dedupeEndpoints(_ endpoints: [String], excluding primary: String? = nil) -> [String] {
@@ -78,7 +99,7 @@ public struct PairedEngineCatalog: Codable, Hashable, Sendable {
         if let index = engines.firstIndex(where: { $0.nodeId == engine.nodeId }) {
             let existing = engines[index]
             let incomingName = engine.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let mergedFallbacks = PairedEngine.dedupeEndpoints(
+            let mergedFallbacks = PairedEngine.boundedFallbacks(
                 engine.fallbackEndpoints + [existing.endpoint] + existing.fallbackEndpoints,
                 excluding: primary
             )
@@ -127,7 +148,7 @@ public struct PairedEngineCatalog: Codable, Hashable, Sendable {
         let newPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !newPrimary.isEmpty else { return }
         var engine = engines[index]
-        let merged = PairedEngine.dedupeEndpoints(
+        let merged = PairedEngine.boundedFallbacks(
             [engine.endpoint] + engine.fallbackEndpoints + additionalFallbacks,
             excluding: newPrimary
         )
@@ -181,6 +202,9 @@ public enum PairingKeychain {
         if let legacy = try load() {
             let migrated = PairedEngineCatalog.migrated(from: legacy)
             try saveCatalog(migrated)
+            #if os(iOS)
+            try? delete(direct)
+            #endif
             return migrated
         }
         return PairedEngineCatalog()

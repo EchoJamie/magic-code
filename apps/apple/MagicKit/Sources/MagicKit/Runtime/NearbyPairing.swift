@@ -352,11 +352,13 @@ public final class NearbyPairingAdvertiser {
         let symmetricKey: SymmetricKey
         let transcriptHash: Data
         let timeoutTask: Task<Void, Never>
+        let peerClosedTask: Task<Void, Never>
     }
 
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var nodeId: String = ""
     @ObservationIgnored private var hostName: String = ""
+    @ObservationIgnored private var handshakeTimeout: Duration = .seconds(10)
     @ObservationIgnored private var activeSession: ActiveSession?
     @ObservationIgnored private var approvingSessionId: UUID?
     @ObservationIgnored private var handshakeConnection: NWConnection?
@@ -365,10 +367,12 @@ public final class NearbyPairingAdvertiser {
     public init() {}
 
     public func start(nodeId: String, hostName: String, listenPort: Int,
-                      includePeerToPeer: Bool = true, advertiseBonjour: Bool = true) {
+                      includePeerToPeer: Bool = true, advertiseBonjour: Bool = true,
+                      handshakeTimeout: Duration = .seconds(10)) {
         stop()
         self.nodeId = nodeId
         self.hostName = hostName
+        self.handshakeTimeout = handshakeTimeout
         lastError = nil
 
         let params = NWParameters.tcp
@@ -442,19 +446,23 @@ public final class NearbyPairingAdvertiser {
                                                       transcriptHash: session.transcriptHash)
             activeSession = nil
             pendingRequest = nil
-            await NearbyFrameIO.sendAndClose(
+            try? await NearbyFrameIO.send(
                 PairResult(accepted: true, encryptedPayload: sealed, reason: nil),
-                over: session.connection
+                over: session.connection,
+                final: true
             )
+            await Self.waitForPeerCloseAndCancel(session.peerClosedTask, connection: session.connection)
         } catch {
             guard activeSession?.id == session.id else { return }
             activeSession = nil
             pendingRequest = nil
             lastError = error.localizedDescription
-            await NearbyFrameIO.sendAndClose(
+            try? await NearbyFrameIO.send(
                 PairResult(accepted: false, encryptedPayload: nil, reason: error.localizedDescription),
-                over: session.connection
+                over: session.connection,
+                final: true
             )
+            await Self.waitForPeerCloseAndCancel(session.peerClosedTask, connection: session.connection)
         }
     }
 
@@ -463,12 +471,13 @@ public final class NearbyPairingAdvertiser {
         activeSession = nil
         pendingRequest = nil
         session.timeoutTask.cancel()
-        let connection = session.connection
         Task {
-            await NearbyFrameIO.sendAndClose(
+            try? await NearbyFrameIO.send(
                 PairResult(accepted: false, encryptedPayload: nil, reason: reason),
-                over: connection
+                over: session.connection,
+                final: true
             )
+            await Self.waitForPeerCloseAndCancel(session.peerClosedTask, connection: session.connection)
         }
     }
 
@@ -481,10 +490,46 @@ public final class NearbyPairingAdvertiser {
             handshake.cancel()
         }
         approvingSessionId = nil
-        reject(reason: "cancelled")
+        if let session = activeSession {
+            activeSession = nil
+            pendingRequest = nil
+            session.timeoutTask.cancel()
+            session.peerClosedTask.cancel()
+            let connection = session.connection
+            Task {
+                try? await NearbyFrameIO.send(
+                    PairResult(accepted: false, encryptedPayload: nil, reason: "cancelled"),
+                    over: connection,
+                    final: true
+                )
+                connection.cancel()
+            }
+        }
         active = false
         port = nil
         pendingRequest = nil
+    }
+
+    private func handlePeerClosed(sessionId: UUID) {
+        guard let session = activeSession,
+              session.id == sessionId,
+              approvingSessionId != sessionId else { return }
+        activeSession = nil
+        pendingRequest = nil
+        session.timeoutTask.cancel()
+        session.connection.cancel()
+    }
+
+    private static func waitForPeerCloseAndCancel(_ peerClosedTask: Task<Void, Never>,
+                                                   connection: NWConnection) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await peerClosedTask.value }
+            group.addTask { try? await Task.sleep(for: .milliseconds(250)) }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        peerClosedTask.cancel()
+        connection.cancel()
     }
 
     private func handleIncoming(_ connection: NWConnection) {
@@ -508,6 +553,7 @@ public final class NearbyPairingAdvertiser {
         let queue = self.queue
         let expectedNodeId = nodeId
         let currentHostName = hostName
+        let timeout = handshakeTimeout
 
         Task { @MainActor [weak self] in
             guard let self else {
@@ -515,33 +561,53 @@ public final class NearbyPairingAdvertiser {
                 return
             }
             do {
-                try await NearbyFrameIO.waitUntilReady(connection, queue: queue)
-                let hello = try await NearbyFrameIO.receive(PairHello.self, from: connection)
-                guard hello.type == "pair.hello", hello.version == 1,
-                      let clientPubData = Data(base64Encoded: hello.clientPublicKey),
-                      let clientNonce = Data(base64Encoded: hello.clientNonce),
-                      clientNonce.count == 16 else {
-                    throw NearbyPairingError.invalidMessage
+                let (hello, keys, transcript) = try await withThrowingTaskGroup(
+                    of: (PairHello, (sasCode: String, symmetricKey: SymmetricKey), Data).self
+                ) { group in
+                    group.addTask {
+                        try await withTaskCancellationHandler {
+                            try await NearbyFrameIO.waitUntilReady(connection, queue: queue)
+                            let hello = try await NearbyFrameIO.receive(PairHello.self, from: connection)
+                            guard hello.type == "pair.hello", hello.version == 1,
+                                  let clientPubData = Data(base64Encoded: hello.clientPublicKey),
+                                  let clientNonce = Data(base64Encoded: hello.clientNonce),
+                                  clientNonce.count == 16 else {
+                                throw NearbyPairingError.invalidMessage
+                            }
+                            let serverKey = P256.KeyAgreement.PrivateKey()
+                            let serverPubData = serverKey.publicKey.rawRepresentation
+                            let serverNonce = NearbyPairingCrypto.randomNonce(byteCount: 16)
+                            let transcript = NearbyPairingCrypto.transcriptHash(
+                                clientPub: clientPubData, serverPub: serverPubData,
+                                clientNonce: clientNonce, serverNonce: serverNonce,
+                                nodeId: expectedNodeId
+                            )
+                            let keys = try NearbyPairingCrypto.deriveKeys(
+                                myPrivateKey: serverKey, peerPublicKeyRaw: clientPubData,
+                                transcriptHash: transcript
+                            )
+                            let challenge = PairChallenge(
+                                hostName: currentHostName,
+                                nodeId: expectedNodeId,
+                                serverPublicKey: serverPubData.base64EncodedString(),
+                                serverNonce: serverNonce.base64EncodedString()
+                            )
+                            try await NearbyFrameIO.send(challenge, over: connection)
+                            return (hello, keys, transcript)
+                        } onCancel: {
+                            connection.cancel()
+                        }
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: timeout)
+                        throw NearbyPairingError.timedOut
+                    }
+                    guard let result = try await group.next() else {
+                        throw NearbyPairingError.connectionClosed
+                    }
+                    group.cancelAll()
+                    return result
                 }
-                let serverKey = P256.KeyAgreement.PrivateKey()
-                let serverPubData = serverKey.publicKey.rawRepresentation
-                let serverNonce = NearbyPairingCrypto.randomNonce(byteCount: 16)
-                let transcript = NearbyPairingCrypto.transcriptHash(
-                    clientPub: clientPubData, serverPub: serverPubData,
-                    clientNonce: clientNonce, serverNonce: serverNonce,
-                    nodeId: expectedNodeId
-                )
-                let keys = try NearbyPairingCrypto.deriveKeys(
-                    myPrivateKey: serverKey, peerPublicKeyRaw: clientPubData,
-                    transcriptHash: transcript
-                )
-                let challenge = PairChallenge(
-                    hostName: currentHostName,
-                    nodeId: expectedNodeId,
-                    serverPublicKey: serverPubData.base64EncodedString(),
-                    serverNonce: serverNonce.base64EncodedString()
-                )
-                try await NearbyFrameIO.send(challenge, over: connection)
 
                 guard self.handshakeConnection === connection else {
                     connection.cancel()
@@ -554,11 +620,24 @@ public final class NearbyPairingAdvertiser {
                     guard !Task.isCancelled, let self, self.activeSession?.id == sessionId else { return }
                     self.reject(reason: "timeout")
                 }
+                let peerClosedTask = Task { [weak self] in
+                    while !Task.isCancelled {
+                        let done: Bool = await withCheckedContinuation { continuation in
+                            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, isComplete, error in
+                                continuation.resume(returning: isComplete || error != nil)
+                            }
+                        }
+                        if done { break }
+                    }
+                    guard !Task.isCancelled else { return }
+                    self?.handlePeerClosed(sessionId: sessionId)
+                }
                 self.activeSession = ActiveSession(
                     id: sessionId, connection: connection,
                     symmetricKey: keys.symmetricKey,
                     transcriptHash: transcript,
-                    timeoutTask: timeoutTask
+                    timeoutTask: timeoutTask,
+                    peerClosedTask: peerClosedTask
                 )
                 self.pendingRequest = PendingNearbyPairRequest(
                     id: sessionId,
@@ -570,10 +649,14 @@ public final class NearbyPairingAdvertiser {
                     self.handshakeConnection = nil
                     self.lastError = error.localizedDescription
                 }
-                await NearbyFrameIO.sendAndClose(
-                    PairResult(accepted: false, encryptedPayload: nil, reason: error.localizedDescription),
-                    over: connection
-                )
+                if (error as? NearbyPairingError) == .timedOut {
+                    connection.cancel()
+                } else {
+                    await NearbyFrameIO.sendAndClose(
+                        PairResult(accepted: false, encryptedPayload: nil, reason: error.localizedDescription),
+                        over: connection
+                    )
+                }
             }
         }
     }
@@ -582,6 +665,7 @@ public final class NearbyPairingAdvertiser {
         listener?.cancel()
         handshakeConnection?.cancel()
         activeSession?.timeoutTask.cancel()
+        activeSession?.peerClosedTask.cancel()
         activeSession?.connection.cancel()
     }
 }

@@ -236,9 +236,6 @@ public final class CompanionStore {
                         lastConnectedAt: Date.now.timeIntervalSince1970 * 1000
                     )
                     try save(updated)
-                    #if os(iOS)
-                    if identity?.nodeId != updated.nodeId { unregisterPush() }
-                    #endif
                     connect(link, source: updated.nodeId, remote: true, established: welcome)
                     return updated
                 } catch {
@@ -274,6 +271,15 @@ public final class CompanionStore {
         }
     }
 
+    private enum ProbeEvent: Sendable {
+        case connected(endpoint: String, transport: CompanionTransport, welcome: CompanionResponseNativeWelcome)
+        case authRejected
+        case primaryFailed(Error)
+        case failed(Error)
+        case fallbackTimer
+        case resolved(String)
+    }
+
     public func connect(engine: PairedEngine, resolver: BonjourEngineResolver? = nil) {
         probeTask?.cancel()
         probeTask = nil
@@ -282,68 +288,120 @@ public final class CompanionStore {
         selectSource(engine.nodeId, remote: true)
         pairingRejected = false
         notice.clear()
+
         let candidates = engine.candidateEndpoints
+        guard let primary = candidates.first else {
+            error = URLError(.badURL).localizedDescription
+            onDisconnect?()
+            return
+        }
+        let fallbacks = Array(candidates.dropFirst())
+        let nodeId = engine.nodeId
+        let token = engine.token
+
         probeTask = Task { [weak self] in
-            var tried = Set<String>()
+            var winner: (String, CompanionTransport, CompanionResponseNativeWelcome)?
+            var authRejected = false
             var lastError: Error?
-            for endpoint in candidates {
-                guard !Task.isCancelled, self != nil else { return }
-                tried.insert(endpoint)
-                do {
-                    let invite = CompanionInvite(nodeId: engine.nodeId, endpoint: endpoint, token: engine.token)
-                    let (link, welcome) = try await Self.openWithTimeout(invite: invite)
-                    guard !Task.isCancelled, let self else {
-                        link.close()
-                        return
+
+            await withTaskGroup(of: ProbeEvent.self) { group in
+                var tried = Set<String>()
+                var launchedFallbacks = false
+
+                func launchProbe(_ endpoint: String, isPrimary: Bool) {
+                    guard tried.insert(endpoint).inserted else { return }
+                    let timeout: Double = isPrimary ? 6 : 4
+                    group.addTask {
+                        do {
+                            let invite = CompanionInvite(nodeId: nodeId, endpoint: endpoint, token: token)
+                            let (link, welcome) = try await Self.openWithTimeout(invite: invite, seconds: timeout)
+                            if Task.isCancelled {
+                                link.close()
+                                return .failed(CancellationError())
+                            }
+                            return .connected(endpoint: endpoint, transport: link, welcome: welcome)
+                        } catch {
+                            if (error as? URLError)?.code == .userAuthenticationRequired {
+                                return .authRejected
+                            }
+                            return isPrimary ? .primaryFailed(error) : .failed(error)
+                        }
                     }
-                    self.probeTask = nil
-                    if endpoint != engine.endpoint {
-                        self.onEndpointResolved?(engine.nodeId, endpoint, nil)
+                }
+
+                func launchFallbackWave() {
+                    guard !launchedFallbacks else { return }
+                    launchedFallbacks = true
+                    for fallback in fallbacks {
+                        launchProbe(fallback, isPrimary: false)
                     }
-                    self.connect(link, source: engine.nodeId, remote: true, established: welcome)
-                    return
-                } catch {
-                    if Task.isCancelled { return }
-                    if (error as? URLError)?.code == .userAuthenticationRequired {
-                        guard let self else { return }
-                        self.probeTask = nil
-                        self.pairingRejected = true
-                        self.onDisconnect?()
-                        return
+                    if let resolver {
+                        group.addTask {
+                            guard let endpoint = await resolver.resolveEndpoint(forNodeId: nodeId, timeout: .seconds(3)),
+                                  !Task.isCancelled else {
+                                return .failed(CancellationError())
+                            }
+                            return .resolved(endpoint)
+                        }
                     }
-                    lastError = error
+                }
+
+                launchProbe(primary, isPrimary: true)
+                if !fallbacks.isEmpty || resolver != nil {
+                    group.addTask {
+                        try? await Task.sleep(for: .milliseconds(1200))
+                        return .fallbackTimer
+                    }
+                }
+
+                while let event = await group.next() {
+                    switch event {
+                    case .connected(let endpoint, let link, let welcome):
+                        if winner == nil && !authRejected && !Task.isCancelled {
+                            winner = (endpoint, link, welcome)
+                            group.cancelAll()
+                        } else {
+                            link.close()
+                        }
+                    case .authRejected:
+                        if !authRejected && winner == nil && !Task.isCancelled {
+                            authRejected = true
+                            group.cancelAll()
+                        }
+                    case .fallbackTimer:
+                        if winner == nil && !authRejected && !Task.isCancelled {
+                            launchFallbackWave()
+                        }
+                    case .primaryFailed(let err):
+                        if !(err is CancellationError) { lastError = err }
+                        if winner == nil && !authRejected && !Task.isCancelled {
+                            launchFallbackWave()
+                        }
+                    case .failed(let err):
+                        if !(err is CancellationError) { lastError = err }
+                    case .resolved(let endpoint):
+                        if winner == nil && !authRejected && !Task.isCancelled && !endpoint.isEmpty {
+                            launchProbe(endpoint, isPrimary: false)
+                        }
+                    }
                 }
             }
-            if let resolver, !Task.isCancelled,
-               let resolved = await resolver.resolveEndpoint(forNodeId: engine.nodeId),
-               !Task.isCancelled, !tried.contains(resolved) {
-                do {
-                    let invite = CompanionInvite(nodeId: engine.nodeId, endpoint: resolved, token: engine.token)
-                    let (link, welcome) = try await Self.openWithTimeout(invite: invite)
-                    guard !Task.isCancelled, let self else {
-                        link.close()
-                        return
-                    }
-                    self.probeTask = nil
-                    self.onEndpointResolved?(engine.nodeId, resolved, nil)
-                    self.connect(link, source: engine.nodeId, remote: true, established: welcome)
-                    return
-                } catch {
-                    if Task.isCancelled { return }
-                    if (error as? URLError)?.code == .userAuthenticationRequired {
-                        guard let self else { return }
-                        self.probeTask = nil
-                        self.pairingRejected = true
-                        self.onDisconnect?()
-                        return
-                    }
-                    lastError = error
-                }
+
+            guard !Task.isCancelled, let self else {
+                winner?.1.close()
+                return
             }
-            guard !Task.isCancelled, let self else { return }
             self.probeTask = nil
-            self.error = (lastError ?? URLError(.cannotConnectToHost)).localizedDescription
-            self.onDisconnect?()
+            if let (endpoint, link, welcome) = winner {
+                self.onEndpointResolved?(nodeId, endpoint, nil)
+                self.connect(link, source: nodeId, remote: true, established: welcome)
+            } else if authRejected {
+                self.pairingRejected = true
+                self.onDisconnect?()
+            } else {
+                self.error = (lastError ?? URLError(.cannotConnectToHost)).localizedDescription
+                self.onDisconnect?()
+            }
         }
     }
 
