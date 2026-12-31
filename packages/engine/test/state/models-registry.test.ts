@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MODELS_DEV_TTL_MS, MODELS_DEV_URL } from '@magic/agent-core'
 import { attachShell } from '@magic/faux'
-import type { ModelCatalogRow, ProviderConfig, SettingsAction } from '@magic/protocol'
+import { NATIVE_PROTOCOL, type ModelCatalogRow, type ProviderConfig, type SettingsAction, type Wire } from '@magic/protocol'
 import {
   MODELS_DEV_CACHE_FILE,
   assemble,
@@ -20,6 +20,10 @@ import {
   providerRemovedNote,
   resolveManagedModel,
 } from '../../src/index.ts'
+import { createClientConnections } from '../../src/host/connections.ts'
+import { installAdmission, type CommandsAdmissionContext } from '../../src/host/manager/commands-admission.ts'
+import { buildWorkContextSnapshot } from '../../src/host/work-context.ts'
+import type { Link } from '../../src/host/wire.ts'
 import { createEngineSandbox, magicAt, makeEngineStage, removeDir, tempDir } from '../support/faux-stage.ts'
 
 const cleanups: (() => void)[] = []
@@ -166,6 +170,220 @@ describe('models.dev 文件资源缓存与装配预算/请求消费', () => {
     expect(second?.providers['minimax-cn']?.models[id]?.limits?.maxOutputTokens).toBe(500_000)
     await createModelsDevResource(memoBase, memoFetcher).refresh()
     expect(memo.read().snapshot?.fetchedAt).toBeGreaterThan(2000)
+  })
+
+  test('不同 resource 实例与路径别名共享模块级解析缓存，文件变化、损坏或刷新后立即失效', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'magic-models-dev-shared-'))
+    const aliasParent = mkdtempSync(join(tmpdir(), 'magic-models-dev-alias-'))
+    const alias = join(aliasParent, 'linked-base')
+    symlinkSync(base, alias)
+    cleanups.push(() => {
+      rmSync(aliasParent, { recursive: true, force: true })
+      rmSync(base, { recursive: true, force: true })
+    })
+
+    const file = join(base, MODELS_DEV_CACHE_FILE)
+    mkdirSync(join(base, 'cache'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ fetchedAt: 1000, data: catalog(512_000) }))
+
+    let refreshedOutput = 480_000
+    const fetcher = async () => Response.json(catalog(refreshedOutput))
+    const firstResource = createModelsDevResource(base, fetcher, () => 2000)
+    const secondResource = createModelsDevResource(`${base}/./`, fetcher, () => 2000)
+    const aliasResource = createModelsDevResource(alias, fetcher, () => 2000)
+
+    const parseSpy = spyOn(JSON, 'parse')
+    try {
+      const first = firstResource.read().snapshot
+      expect(first?.providers['minimax-cn']?.models[id]?.limits?.maxOutputTokens).toBe(512_000)
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+
+      expect(secondResource.read().snapshot).toBe(first)
+      expect(aliasResource.read().snapshot).toBe(first)
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+
+      // 改变内容与文件尺寸，确定性触发重新解析并在实例间再次共享新引用。
+      writeFileSync(file, JSON.stringify({ fetchedAt: 123_456, data: catalog(490_000) }))
+      const updated = secondResource.read().snapshot
+      expect(updated).not.toBe(first)
+      expect(updated?.providers['minimax-cn']?.models[id]?.limits?.maxOutputTokens).toBe(490_000)
+      expect(firstResource.read().snapshot).toBe(updated)
+      expect(aliasResource.read().snapshot).toBe(updated)
+      expect(parseSpy).toHaveBeenCalledTimes(2)
+
+      // 损坏与删除都清空模块级缓存，不继续返回旧快照。
+      writeFileSync(file, '{broken')
+      expect(firstResource.read().snapshot).toBeUndefined()
+      expect(secondResource.read().snapshot).toBeUndefined()
+      rmSync(file)
+      expect(aliasResource.read().snapshot).toBeUndefined()
+
+      // 刷新成功写盘后，所有实例都读到新快照且仅解析一次。
+      const parsesBeforeRefresh = parseSpy.mock.calls.length
+      await firstResource.refresh(true)
+      const refreshed = secondResource.read().snapshot
+      expect(refreshed?.providers['minimax-cn']?.models[id]?.limits?.maxOutputTokens).toBe(480_000)
+      expect(firstResource.read().snapshot).toBe(refreshed)
+      expect(aliasResource.read().snapshot).toBe(refreshed)
+      expect(parseSpy.mock.calls.length - parsesBeforeRefresh).toBe(1)
+
+      // 刷新失败保留原文件与共享快照引用，并附带 failure。
+      const failingResource = createModelsDevResource(base, async () => new Response('{}'), () => 5000)
+      await failingResource.refresh(true)
+      const afterFailure = aliasResource.read()
+      expect(afterFailure.snapshot).toBe(refreshed)
+      expect(afterFailure.failure).toContain('有效模型目录')
+    } finally {
+      parseSpy.mockRestore()
+    }
+  })
+
+  test('执行者启动与 manager hello 握手不联网刷新 models.dev，且跨握手复用解析缓存', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'magic-models-dev-startup-'))
+    const ws = join(base, 'ws')
+    mkdirSync(ws, { recursive: true })
+    cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+    const configPath = join(base, 'config.json')
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        providers: { mm: { vendor: 'minimax', protocol: 'chat-completions', apiKey: 'SYNTHETIC' } },
+        models: { cantrip: { provider: 'mm', model: id }, spell: { provider: 'mm', model: id } },
+      }),
+    )
+
+    const fetchedUrls: string[] = []
+    const denyFetch = (async (url: unknown) => {
+      fetchedUrls.push(String(url))
+      throw new Error(`启动路径不应联网请求：${String(url)}`)
+    }) as unknown as typeof globalThis.fetch
+
+    // 1) 执行者装配启动路径（无缓存与过期缓存均不得请求 models.dev 或供应商列表）。
+    for (const seed of ['missing', 'stale'] as const) {
+      if (seed === 'stale') {
+        mkdirSync(join(base, 'cache'), { recursive: true })
+        writeFileSync(join(base, MODELS_DEV_CACHE_FILE), JSON.stringify({ fetchedAt: 1, data: catalog(512_000) }))
+      }
+      const app = assemble({
+        cwd: ws,
+        magic: { base, home: base },
+        config: loadConfig({ path: configPath, magic: { base, home: base } }),
+        modelFetch: denyFetch,
+      })
+      try {
+        await app.ready()
+        await app.boot()
+        expect(fetchedUrls).toEqual([])
+      } finally {
+        app.close()
+      }
+    }
+
+    // 2) manager hello 握手与工作上下文快照（含 switch 与缺失/过期缓存）不得触发任何 fetch。
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(denyFetch)
+    const parseSpy = spyOn(JSON, 'parse')
+    try {
+      const identity = {
+        protocol: NATIVE_PROTOCOL,
+        version: '0.0.0-test',
+        source: 'test-source',
+        base,
+        serviceInstance: 'svc-test',
+        nodeId: 'node-test',
+      }
+      const runHello = async (switchReq?: { readonly choice: 'cantrip' }) => {
+        const sent: Wire[] = []
+        let onMessage: ((message: Wire) => void) | undefined
+        const fakeLink: Link<Wire> = {
+          send: (msg) => { sent.push(msg); return true },
+          onMessage: (cb) => { onMessage = cb },
+          onClose: () => {},
+          close: () => {},
+          get closed() { return false },
+        }
+        const ctx = {
+          identity,
+          nodeName: 'TestNode',
+          options: { magic: { base, home: base } },
+          cluster: { getSelfNodeId: () => 'node-test' },
+          diagnosticLog: { write: () => {}, setLevel: () => {} },
+          evidencePaths: () => [],
+          now: () => 10_000,
+          available: true,
+          control: { settings: async () => {} },
+          executors: new Set(),
+          stopped: false,
+          mcpHost: { syncFromDiskIfChanged: async () => {} },
+          probed: [],
+          gateway: undefined,
+          currentRevision: () => 1,
+          runsView: () => [],
+          reconcileNotice: () => undefined,
+          retarget: () => {},
+          spawnFresh: () => undefined,
+          answerQuestion: () => {},
+          catalog: async () => {},
+          confirmStop: () => {},
+          dropConnection: () => {},
+          onCommand: async () => {},
+          readHistory: async () => {},
+          stopRun: () => {},
+          store: {
+            resolveSession: () => ({ status: 'missing' as const, query: '' }),
+            listSessions: async () => [],
+            schedules: { unpromotedScheduleSessionIds: () => [] },
+            attention: { list: () => [], markRead: () => {} },
+          },
+          sessions: { workRoot: (s: string) => s },
+          connections: createClientConnections(() => {}),
+          native: { receive: () => false, changed: () => {} },
+          questionRequests: new Map(),
+        } as unknown as CommandsAdmissionContext
+
+        installAdmission(ctx, async () => {}).acceptLink(fakeLink)
+        onMessage!({
+          t: 'hello',
+          role: 'client',
+          protocol: identity.protocol,
+          version: identity.version,
+          source: identity.source,
+          cwd: ws,
+          ...(switchReq === undefined ? {} : { switch: switchReq }),
+        })
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        return sent.find((m): m is Extract<Wire, { t: 'welcome' }> => m.t === 'welcome')
+      }
+
+      // 缺失缓存时不联网。
+      rmSync(join(base, MODELS_DEV_CACHE_FILE), { force: true })
+      const missingWelcome = await runHello({ choice: 'cantrip' })
+      expect(missingWelcome?.refuse).toBeUndefined()
+      expect(fetchedUrls).toEqual([])
+      expect(fetchSpy).toHaveBeenCalledTimes(0)
+
+      // 过期缓存时仍不联网，且直接读取本地缓存规格。
+      writeFileSync(join(base, MODELS_DEV_CACHE_FILE), JSON.stringify({ fetchedAt: 1, data: catalog(512_000) }))
+      parseSpy.mockClear()
+      const firstHello = await runHello({ choice: 'cantrip' })
+      const secondHello = await runHello({ choice: 'cantrip' })
+      const snap = await buildWorkContextSnapshot({
+        magic: { base, home: base },
+        identity,
+        nodeName: 'TestNode',
+        cwd: ws,
+        switch: { choice: 'cantrip' },
+      })
+      expect(firstHello?.workContext?.model?.contextWindow).toBe(488_000)
+      expect(secondHello?.workContext?.model?.contextWindow).toBe(488_000)
+      expect(snap.model?.contextWindow).toBe(488_000)
+      expect(fetchedUrls).toEqual([])
+      expect(fetchSpy).toHaveBeenCalledTimes(0)
+      const catalogParses = parseSpy.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('minimax-cn'))
+      expect(catalogParses).toHaveLength(1)
+    } finally {
+      parseSpy.mockRestore()
+      fetchSpy.mockRestore()
+    }
   })
 
   test('设置、只读预检与真实装配共用缓存规格', async () => {

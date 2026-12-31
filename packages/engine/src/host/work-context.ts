@@ -22,6 +22,7 @@ import {
   resolveConnection,
   type EngineCodingExtension,
   type GitObserver,
+  type ModelInfoService,
   type RulesProvider,
 } from '@magic/agent-core'
 import type { RecordsStore } from '../data/index.ts'
@@ -32,7 +33,7 @@ import {
   resolveWorkspaceFactory,
   type CodingOrInjection,
 } from '../coding-defaults.ts'
-import { effectiveDefaultTier, loadConfig } from '../state/index.ts'
+import { effectiveDefaultTier, loadConfig, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice } from '../state/agent-models.ts'
 import { cacheAccessFor } from '../state/cache-access.ts'
 import { createFileModelInfoCache } from '../state/model-cache.ts'
@@ -173,6 +174,10 @@ export async function buildWorkContextSnapshot(input: {
   readonly rulesProvider?: RulesProvider | undefined
   readonly gitObserver?: GitObserver | undefined
   readonly workspaceResolver?: EngineCodingExtension['workspace'] | undefined
+  readonly preloaded?: {
+    readonly loaded: LoadedConfig
+    readonly modelInfo: ModelInfoService
+  } | undefined
 }): Promise<WorkContextSnapshot> {
   const origin = localWorkOriginOf({
     identity: input.identity,
@@ -196,38 +201,41 @@ export async function buildWorkContextSnapshot(input: {
   let modelSummary: WorkContextSnapshot['model']
 
   try {
-    const loaded = loadConfig({ magic: input.magic })
+    const loaded = input.preloaded?.loaded ?? loadConfig({ magic: input.magic })
     workspace = workspaceOf(loaded, input.cwd, input.explicitWorkspace, codingInjection).roots()
 
     const defaultTier = effectiveDefaultTier(loaded.config.defaultTier, loaded.config.models)
-    const offlineFetch = (async () => {
-      throw new Error('工作上下文快照不联网')
-    }) as unknown as Parameters<typeof createModelsDevResource>[1]
-    const info = createModelInfoService({
-      connections: () => Object.entries(loaded.config.providers).map(([providerId, config]) => {
-        const resolved = resolveConnection({
-          providerId,
-          config,
-          ...(input.environment === undefined ? {} : { env: input.environment }),
-        })
-        return {
-          ...resolved,
-          access: cacheAccessFor({
-            vendor: resolved.config.vendor,
-            baseURL: resolved.baseURL,
-            protocol: resolved.config.protocol,
-          }),
-        }
-      }),
-      cache: createFileModelInfoCache(input.magic.base),
-      now: Date.now,
-      metadata: createModelsDevResource(input.magic.base, offlineFetch, Date.now),
-      fetch: offlineFetch,
-    })
-    try {
-      await info.warmup()
-    } catch {
-      // 缓存预热失败时退回仅按显式配置解析规格
+    let info = input.preloaded?.modelInfo
+    if (info === undefined) {
+      const offlineFetch = (async () => {
+        throw new Error('工作上下文快照不联网')
+      }) as unknown as Parameters<typeof createModelsDevResource>[1]
+      info = createModelInfoService({
+        connections: () => Object.entries(loaded.config.providers).map(([providerId, config]) => {
+          const resolved = resolveConnection({
+            providerId,
+            config,
+            ...(input.environment === undefined ? {} : { env: input.environment }),
+          })
+          return {
+            ...resolved,
+            access: cacheAccessFor({
+              vendor: resolved.config.vendor,
+              baseURL: resolved.baseURL,
+              protocol: resolved.config.protocol,
+            }),
+          }
+        }),
+        cache: createFileModelInfoCache(input.magic.base),
+        now: Date.now,
+        metadata: createModelsDevResource(input.magic.base, offlineFetch, Date.now),
+        fetch: offlineFetch,
+      })
+      try {
+        await info.warmup()
+      } catch {
+        // 缓存预热失败时退回仅按显式配置解析规格
+      }
     }
 
     const selected = resolveModelChoice({
