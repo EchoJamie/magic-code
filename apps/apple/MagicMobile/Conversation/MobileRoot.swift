@@ -77,7 +77,12 @@ struct MobileRoot: View {
         .sheet(isPresented: $model.addingEngine, onDismiss: { model.preselectedNearbyHost = nil }) {
             AddEngineSheet(model: model, initialHost: model.preselectedNearbyHost)
         }
-        .sheet(item: $model.sheet) { page in
+        .sheet(item: $model.sheet, onDismiss: {
+            if model.pendingAddEngine {
+                model.pendingAddEngine = false
+                model.addingEngine = true
+            }
+        }) { page in
             NavigationStack {
                 Group {
                     switch page {
@@ -147,11 +152,7 @@ struct MobileNotice: View {
                     } else if model.store.pairingRejected {
                         Text(lang("设备授权已失效", "Device access revoked"))
                         Spacer()
-                        Button(lang("重新配对", "Pair Again")) {
-                            model.sheet = nil
-                            model.preselectedNearbyHost = nil
-                            model.addingEngine = true
-                        }
+                        Button(lang("重新配对", "Pair Again")) { model.openAddEngine() }
                     } else {
                         Text(lang("引擎离线 · 离线缓存", "Engine offline · Cached"))
                         Spacer()

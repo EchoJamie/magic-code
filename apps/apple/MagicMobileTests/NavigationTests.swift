@@ -1,4 +1,5 @@
 @testable import MagicKit
+import Network
 import XCTest
 
 @MainActor final class NavigationTests: XCTestCase {
@@ -110,7 +111,7 @@ import XCTest
         return (model, box)
     }
 
-    func testSwitchingConversationsRecoversDraftByNodeAndClearsOnUnpair() {
+    func testSwitchingConversationsRecoversDraftByNodeAndClearsOnUnpair() async {
         let (model, _) = makeModel()
         model.invite = CompanionInvite(nodeId: "host", endpoint: "localhost", token: "fake")
         let first = DesktopTarget("same", nodeId: "first")
@@ -125,7 +126,7 @@ import XCTest
         XCTAssertEqual(model.draft.text, "unsent")
         XCTAssertEqual(model.draft.attachments, [.capability(.goal)])
         model.open(second)
-        model.changePairing(nil)
+        await model.removeEngineNow("host")
         XCTAssertFalse(model.hasDraft)
         model.open(first)
         XCTAssertTrue(model.draft.isEmpty)
@@ -414,30 +415,21 @@ import XCTest
         XCTAssertNil(request.input.model)
     }
 
-    func testPairingRetryUsesCurrentDraftAndPreservesItAcrossEngines() {
+    func testRepairingPreservesDraftAcrossEnginesAndUpdatesToken() async {
         let (model, box) = makeModel()
-        let phone = CompanionInvite(nodeId: "mac", endpoint: "mac.local", token: "original")
-        let other = CompanionInvite(nodeId: "mini", endpoint: "mini.local", token: "other")
+        defer { model.store.disconnect() }
+        let phone = CompanionInvite(nodeId: "mac", endpoint: "127.0.0.1:1", token: "original")
+        let other = CompanionInvite(nodeId: "mini", endpoint: "127.0.0.1:2", token: "other")
         model.addOrUpdateEngine(PairedEngine(invite: phone, name: "Mac"), alreadyConnected: true)
         model.draft.text = "unsent"
-        model.beginPairing(other)
-        XCTAssertEqual(model.pairing, .connecting(other))
-        model.pairing = .failed(other)
-        model.beginPairing(other)
-        XCTAssertEqual(model.pairing, .connecting(other))
-        model.changePairing(other)
-        XCTAssertNil(model.pairing)
+        model.addOrUpdateEngine(PairedEngine(invite: other, name: "Mini"), alreadyConnected: true)
         XCTAssertEqual(model.engines.map(\.nodeId), ["mac", "mini"])
         XCTAssertEqual(model.activeNodeId, "mini")
         XCTAssertTrue(model.draft.text.isEmpty)
-        model.switchEngine(to: "mac")
-        defer { model.store.disconnect() }
+        await model.switchEngineNow(to: "mac")
         XCTAssertEqual(model.draft.text, "unsent")
-        let replacement = CompanionInvite(nodeId: "mac", endpoint: "mac.local", token: "new")
-        model.beginPairing(replacement)
-        XCTAssertEqual(model.pairing, .connecting(replacement))
-        model.changePairing(replacement)
-        XCTAssertNil(model.pairing)
+        let replacement = CompanionInvite(nodeId: "mac", endpoint: "127.0.0.1:1", token: "new")
+        model.addOrUpdateEngine(PairedEngine(invite: replacement, name: "Mac"), alreadyConnected: true)
         XCTAssertEqual(model.draft.text, "unsent")
         XCTAssertEqual(box.catalog.engines.count, 2)
         XCTAssertEqual(box.catalog.engines.first { $0.nodeId == "mac" }?.token, "new")
@@ -451,9 +443,6 @@ import XCTest
         model.store.feedback.entries[question.feedbackKey] = ""
         XCTAssertFalse(model.hasDraft)
         model.store.feedback.entries[question.feedbackKey] = "Keep the changes"
-        let other = CompanionInvite(nodeId: "other", endpoint: "other.local", token: "fake")
-        model.beginPairing(other)
-        XCTAssertEqual(model.pairing, .connecting(other))
 
         var snapshot = NativeProjection(serviceInstance: "engine", revision: 1, accepting: true, works: [],
             cluster: .init(nodeId: "gateway", listen: .init(enabled: true, host: "localhost", port: 1234),
@@ -474,17 +463,78 @@ import XCTest
         XCTAssertFalse(model.hasDraft)
     }
 
-    func testRemovingPairingClearsConversationAndDraft() {
+    func testRemovingPairingClearsConversationAndDraft() async {
         let (model, _) = makeModel()
         model.invite = CompanionInvite(nodeId: "node", endpoint: "localhost", token: "fake")
         model.open(.init("chat", nodeId: "node"))
         model.draft.text = "Draft"
-        model.changePairing(nil)
+        await model.removeEngineNow("node")
         XCTAssertNil(model.session)
         XCTAssertNil(model.title(.en))
         XCTAssertTrue(model.draft.text.isEmpty)
         XCTAssertFalse(model.store.connected)
         XCTAssertNil(model.activeEngine)
+    }
+
+    func testOpenAddEngineDefersWhenSheetIsPresented() {
+        let (model, _) = makeModel()
+        let host = DiscoveredNearbyHost(
+            serviceName: "Studio",
+            hostName: "Studio",
+            nodeId: "studio",
+            listenPort: 47471,
+            endpoint: .service(name: "Studio", type: NEARBY_PAIRING_SERVICE_TYPE, domain: "local.", interface: nil)
+        )
+
+        model.openAddEngine(preselected: host)
+        XCTAssertTrue(model.addingEngine)
+        XCTAssertFalse(model.pendingAddEngine)
+        XCTAssertEqual(model.preselectedNearbyHost?.nodeId, "studio")
+        XCTAssertFalse(model.drawer)
+
+        model.addingEngine = false
+        model.preselectedNearbyHost = nil
+        model.drawer = true
+        model.present(.inbox)
+        model.openAddEngine(preselected: host)
+        XCTAssertNil(model.sheet)
+        XCTAssertTrue(model.pendingAddEngine)
+        XCTAssertFalse(model.addingEngine)
+        XCTAssertEqual(model.preselectedNearbyHost?.nodeId, "studio")
+        XCTAssertFalse(model.drawer)
+    }
+
+    func testAddOrUpdateEngineThrowingLeavesStateUnchangedOnSaveFailure() {
+        struct SaveFailure: Error {}
+        var catalog = PairedEngineCatalog()
+        var failSave = false
+        let model = MobileModel(
+            offlineCache: nil,
+            loadCatalog: { catalog },
+            saveCatalog: { updated in
+                if failSave { throw SaveFailure() }
+                catalog = updated
+            },
+            resolver: nil
+        )
+        let engineA = PairedEngine(nodeId: "A", name: "Studio", token: "tok-a", endpoint: "127.0.0.1:1")
+        let engineB = PairedEngine(nodeId: "B", name: "Laptop", token: "tok-b", endpoint: "127.0.0.1:2")
+        XCTAssertNoThrow(try model.addOrUpdateEngineThrowing(engineA, alreadyConnected: true))
+        let sessionA = DesktopTarget("sess-a", nodeId: "A")
+        model.open(sessionA)
+        model.draft.text = "Keep"
+
+        failSave = true
+        XCTAssertThrowsError(try model.addOrUpdateEngineThrowing(engineB, alreadyConnected: true))
+        XCTAssertEqual(model.engines.map(\.nodeId), ["A"])
+        XCTAssertEqual(model.activeNodeId, "A")
+        XCTAssertEqual(model.session, sessionA)
+        XCTAssertEqual(model.draft.text, "Keep")
+
+        let repairedA = PairedEngine(nodeId: "A", name: "Studio", token: "tok-new", endpoint: "127.0.0.1:9")
+        XCTAssertThrowsError(try model.addOrUpdateEngineThrowing(repairedA, alreadyConnected: true))
+        XCTAssertEqual(model.activeEngine?.token, "tok-a")
+        XCTAssertEqual(model.activeEngine?.endpoint, "127.0.0.1:1")
     }
 
     func testAddingSecondEngineKeepsFirstAndIsolatesPerEngineDraftsAndSessions() async {

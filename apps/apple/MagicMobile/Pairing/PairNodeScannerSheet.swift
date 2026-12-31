@@ -79,8 +79,11 @@ private struct NearbyWelcomeList: View {
     let paused: Bool
     let select: (DiscoveredNearbyHost) -> Void
     @State private var nearby = NearbyPairingBrowser()
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
+
+    private var shouldBrowse: Bool { !paused && scenePhase == .active }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -134,11 +137,11 @@ private struct NearbyWelcomeList: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
             }
         }
-        .task(id: paused) {
-            if paused {
-                nearby.stop()
-            } else {
+        .task(id: shouldBrowse) {
+            if shouldBrowse {
                 nearby.start(includePeerToPeer: true)
+            } else {
+                nearby.stop()
             }
         }
         .onDisappear { nearby.stop() }
@@ -282,7 +285,7 @@ struct AddEngineSheet: View {
     @State private var scanNotice = TransientNotice()
 
     private var shouldBrowse: Bool {
-        guard case .browsing = phase else { return false }
+        guard case .browsing = phase, scenePhase == .active else { return false }
         return initialHost == nil || handledInitialHost
     }
 
@@ -569,6 +572,10 @@ struct AddEngineSheet: View {
         .padding(.vertical, 32)
     }
 
+    private struct SaveFailure: Error {
+        let error: Error
+    }
+
     private func cancelPairing() {
         pairingTask?.cancel()
         pairingTask = nil
@@ -612,21 +619,31 @@ struct AddEngineSheet: View {
                 phase = .connecting(label: paired.name)
                 do {
                     _ = try await model.store.pair(engine: paired) { updated in
-                        model.addOrUpdateEngine(updated, alreadyConnected: true)
+                        do {
+                            try model.addOrUpdateEngineThrowing(updated, alreadyConnected: true)
+                        } catch {
+                            throw SaveFailure(error: error)
+                        }
                     }
                     dismiss()
                 } catch is CancellationError {
                     return
+                } catch let saveFailure as SaveFailure {
+                    phase = .failed(message: saveFailure.error.localizedDescription, retryHost: host, retryInvite: nil)
                 } catch let error as URLError where error.code == .userAuthenticationRequired {
                     phase = .rejected
                 } catch {
-                    model.addOrUpdateEngine(paired, alreadyConnected: true)
-                    model.connectActiveEngine()
-                    model.store.notice.show(
-                        lang("已完成附近设备授权，请接入同一局域网或 Tailscale 后连接。",
-                             "Authorized nearby. Join the same Wi-Fi or Tailscale to connect.")
-                    )
-                    dismiss()
+                    do {
+                        try model.addOrUpdateEngineThrowing(paired, alreadyConnected: true)
+                        model.connectActiveEngine()
+                        model.store.notice.show(
+                            lang("已完成附近设备授权，请接入同一局域网或 Tailscale 后连接。",
+                                 "Authorized nearby. Join the same Wi-Fi or Tailscale to connect.")
+                        )
+                        dismiss()
+                    } catch {
+                        phase = .failed(message: error.localizedDescription, retryHost: host, retryInvite: nil)
+                    }
                 }
             } catch is CancellationError {
                 return
@@ -645,7 +662,7 @@ struct AddEngineSheet: View {
         pairingTask = Task {
             do {
                 _ = try await model.store.pair(engine: paired) { updated in
-                    model.addOrUpdateEngine(updated, alreadyConnected: true)
+                    try model.addOrUpdateEngineThrowing(updated, alreadyConnected: true)
                 }
                 dismiss()
             } catch is CancellationError {

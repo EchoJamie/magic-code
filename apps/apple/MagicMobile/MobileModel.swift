@@ -50,13 +50,6 @@ enum Artifact: Identifiable {
 }
 
 @Observable @MainActor final class MobileModel {
-    enum Pairing: Equatable {
-        case confirm(CompanionInvite)
-        case connecting(CompanionInvite)
-        case failed(CompanionInvite)
-        case rejected
-    }
-
     @MainActor private struct EngineUIState {
         var session: DesktopTarget?
         var openedReport: CompanionReport?
@@ -79,6 +72,7 @@ enum Artifact: Identifiable {
     @ObservationIgnored private var uiStates: [String: EngineUIState] = [:]
     @ObservationIgnored private var switchTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var lastPathSignature: String?
     @ObservationIgnored private let monitorQueue = DispatchQueue(label: "com.magiccode.mobile-network-monitor")
 
     var engines: [PairedEngine] = []
@@ -100,8 +94,8 @@ enum Artifact: Identifiable {
         }
     }
     var addingEngine = false
+    var pendingAddEngine = false
     var preselectedNearbyHost: DiscoveredNearbyHost?
-    var pairing: Pairing?
     var sheet: MobileSheet?
     var drawer = false
     var collapsedProjects = Set<DesktopTarget>()
@@ -222,23 +216,33 @@ enum Artifact: Identifiable {
         connectActiveEngine()
     }
 
-    func addOrUpdateEngine(_ engine: PairedEngine, alreadyConnected: Bool = false) {
+    func openAddEngine(preselected: DiscoveredNearbyHost? = nil) {
+        preselectedNearbyHost = preselected
+        drawer = false
+        if sheet != nil {
+            pendingAddEngine = true
+            sheet = nil
+        } else {
+            addingEngine = true
+        }
+    }
+
+    func addOrUpdateEngineThrowing(_ engine: PairedEngine, alreadyConnected: Bool = false) throws {
         let previousNodeId = activeEngine?.nodeId
+        var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
+        catalog.upsert(engine, makeActive: true)
+        try saveCatalog(catalog)
         if let previousNodeId, previousNodeId != engine.nodeId {
             saveUIState(for: previousNodeId)
         }
-        var catalog = PairedEngineCatalog(activeNodeId: activeNodeId, engines: engines)
-        catalog.upsert(engine, makeActive: true)
         engines = catalog.engines
         activeNodeId = catalog.activeNodeId
-        persistCatalog(catalog)
         if previousNodeId != engine.nodeId {
             switchTask?.cancel()
             switchTask = nil
             clearTransientState()
             restoreUIState(for: engine.nodeId)
         }
-        pairing = nil
         if !alreadyConnected {
             let targetId = engine.nodeId
             switchTask = Task {
@@ -246,6 +250,14 @@ enum Artifact: Identifiable {
                 guard !Task.isCancelled, self.activeNodeId == targetId else { return }
                 self.connectActiveEngine()
             }
+        }
+    }
+
+    func addOrUpdateEngine(_ engine: PairedEngine, alreadyConnected: Bool = false) {
+        do {
+            try addOrUpdateEngineThrowing(engine, alreadyConnected: alreadyConnected)
+        } catch {
+            store.error = error.localizedDescription
         }
     }
 
@@ -271,17 +283,30 @@ enum Artifact: Identifiable {
 
     func startNetworkMonitor() {
         guard pathMonitor == nil else { return }
+        lastPathSignature = nil
         let monitor = NWPathMonitor()
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
+            let interfaces = path.availableInterfaces
+                .map { "\($0.type):\($0.name)" }
+                .sorted()
+                .joined(separator: ",")
+            let signature = "\(path.status)|\(interfaces)|\(path.isExpensive)|\(path.isConstrained)"
+            let satisfied = (path.status == .satisfied)
             Task { @MainActor [weak self] in
-                guard let self, self.pathMonitor === monitor,
-                      self.activeEngine != nil,
-                      !self.store.connected,
-                      !self.store.connecting,
-                      !self.store.pairingRejected else { return }
-                self.connectActiveEngine()
+                guard let self, self.pathMonitor === monitor else { return }
+                guard let previous = self.lastPathSignature else {
+                    self.lastPathSignature = signature
+                    return
+                }
+                guard signature != previous else { return }
+                self.lastPathSignature = signature
+                guard satisfied, self.activeEngine != nil, !self.store.pairingRejected else { return }
+                if !self.store.connected {
+                    self.connectActiveEngine()
+                } else {
+                    Task { await self.store.refreshSessions() }
+                }
             }
         }
         monitor.start(queue: monitorQueue)
@@ -290,6 +315,7 @@ enum Artifact: Identifiable {
     func stopNetworkMonitor() {
         pathMonitor?.cancel()
         pathMonitor = nil
+        lastPathSignature = nil
     }
 
     private func prepareEngineSwitch(to nodeId: String) -> String? {
@@ -522,21 +548,6 @@ enum Artifact: Identifiable {
         sheet = nil
         drawer = false
         workspace = space
-    }
-
-    func beginPairing(_ code: CompanionInvite) {
-        pairing = .connecting(code)
-    }
-
-    func changePairing(_ code: CompanionInvite?) {
-        if let code {
-            addOrUpdateEngine(PairedEngine(invite: code), alreadyConnected: true)
-        } else {
-            pairing = nil
-            if let active = activeEngine {
-                removeEngine(active.nodeId)
-            }
-        }
     }
 
     func show(_ item: CompanionReport) {
