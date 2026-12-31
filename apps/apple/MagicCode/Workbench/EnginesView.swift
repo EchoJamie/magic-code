@@ -56,6 +56,15 @@ struct EnginesView: View {
                                 Button(lang("重置配对…", "Reset Pairing…")) { perform(.pairingReset) }
                             }.padding(12).desktopRule(style.hairline, edge: .top)
                         }
+                        if let req = model.nearbyPairing.pendingRequest {
+                            NearbyPairingApprovalCard(
+                                request: req,
+                                busy: model.nearbyPairingBusy,
+                                error: model.nearbyPairingError,
+                                approve: model.approveNearbyPairing,
+                                reject: model.rejectNearbyPairing
+                            )
+                        }
                         section(lang("本机已授权设备", "Authorized Devices") + " (SPKI)") {
                             devices(cluster)
                         }
@@ -99,7 +108,8 @@ struct EnginesView: View {
         }
         .sheet(item: $editor) { mode in
             EngineEditor(mode: mode, cluster: cluster, replacing: endpoint != nil,
-                         hasFeedback: model.sentinel.hasPairedFeedbackDraft, useKeychain: !model.isValidation) { action in
+                         hasFeedback: model.sentinel.hasPairedFeedbackDraft, useKeychain: !model.isValidation,
+                         allowNearbyPairing: Binding(get: { model.allowNearbyPairing }, set: { model.allowNearbyPairing = $0 })) { action in
                 let result = try await model.sentinel.localCluster(action)
                 if !model.engineReady { offline = result.0 }
                 return result.1
@@ -154,6 +164,23 @@ struct EnginesView: View {
                 }
             }
         }.foregroundStyle(style.secondary).padding(.horizontal, 16).padding(.vertical, 10)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(lang("允许附近设备配对", "Allow Nearby Device Pairing"))
+                    .foregroundStyle(style.primary)
+                Text(nearbyStatus)
+                    .font(.caption)
+                    .foregroundStyle(style.muted)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { model.allowNearbyPairing }, set: { model.allowNearbyPairing = $0 }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .desktopRule(style.hairline, edge: .top)
         if case .fault(let message) = model.phase { detail(message, color: style.danger) }
         if let message = cluster?.listenError { detail(message, color: style.warn) }
         if let doctor {
@@ -164,6 +191,16 @@ struct EnginesView: View {
                            doctor["preferences"]["path"].textValue] + issues
             detail(summary.filter { !$0.isEmpty }.joined(separator: "\n"), color: ok ? style.secondary : style.warn)
         }
+    }
+
+    private var nearbyStatus: String {
+        if !model.allowNearbyPairing {
+            return lang("已关闭，不影响已配对设备换网重连", "Off; paired devices still reconnect after network changes")
+        }
+        if cluster?.listening == true {
+            return lang("监听中且允许被动配对", "Listening and accepting nearby pairing")
+        }
+        return lang("需先启用监听", "Enable the listener first")
     }
 
     private func detail(_ text: String, color: Color) -> some View {
@@ -281,6 +318,7 @@ private struct EngineEditor: View {
     let replacing: Bool
     let hasFeedback: Bool
     let useKeychain: Bool
+    @Binding var allowNearbyPairing: Bool
     let submit: (ClusterAction) async throws -> String?
     let connect: (CompanionInvite) async throws -> Void
     @Environment(\.magicLanguage) private var lang
@@ -357,7 +395,8 @@ private struct EngineEditor: View {
         .font(.system(size: 12)).buttonStyle(DesktopButtonStyle()).disabled(busy)
         .padding(20).frame(width: 380).background(style.elevated).interactiveDismissDisabled(busy)
         .sheet(isPresented: $editingListener) {
-            EngineEditor(mode: .listen, cluster: cluster, replacing: replacing, hasFeedback: false, useKeychain: useKeychain,
+            EngineEditor(mode: .listen, cluster: cluster, replacing: replacing, hasFeedback: false,
+                         useKeychain: useKeychain, allowNearbyPairing: $allowNearbyPairing,
                          submit: submit, connect: connect)
         }
         .onAppear {
@@ -367,6 +406,10 @@ private struct EngineEditor: View {
                 port = String(Int(listen.port))
             }
             if case .peer(let peer) = mode { name = peer.label ?? ""; address = peer.endpoint ?? "" }
+            if case .device(nil) = mode, address.isEmpty {
+                let listenPort = cluster.map { Int($0.listen.port) }.flatMap { $0 > 0 ? $0 : nil } ?? 47471
+                address = LocalAddressCollector.candidates(port: listenPort).first ?? ""
+            }
             if let device = existingDevice, issued == nil {
                 name = device.name
                 guard let node = cluster?.nodeId, useKeychain else { return }
@@ -414,6 +457,13 @@ private struct EngineEditor: View {
             Toggle(lang("启用监听", "Enable listener"), isOn: $enabled).toggleStyle(.switch)
             TextField(lang("监听地址", "Listen address"), text: $host)
             TextField(lang("端口", "Port"), text: $port)
+            Toggle(lang("允许附近设备配对", "Allow Nearby Device Pairing"), isOn: $allowNearbyPairing)
+                .toggleStyle(.switch)
+            Text(lang("仅被动响应附近 iPhone/iPad 的配对请求，本机不主动探测手机。关闭后不影响已配对设备换网自动重连。",
+                      "Passively accepts pairing requests from nearby iPhones/iPads; this Mac never scans for phones. Turning this off does not affect automatic reconnection for already paired devices."))
+                .font(.caption)
+                .foregroundStyle(style.muted)
+                .fixedSize(horizontal: false, vertical: true)
         case .direct:
             SecureField(lang("粘贴设备邀请", "Paste device invite"), text: $code)
             Text(lang("保存在钥匙串。本机引擎停止后自动连接此节点。", "Saved in Keychain. Connects automatically when the local engine stops."))
