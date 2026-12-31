@@ -1,119 +1,179 @@
 import AVFoundation
 import MagicKit
-import Network
 import SwiftUI
+import UIKit
 import VisionKit
 
 struct MobilePairingSection: View {
     let model: MobileModel
+    var openAddEngine: (() -> Void)? = nil
+    var requestRemoveEngine: ((PairedEngine) -> Void)? = nil
+
+    var body: some View {
+        if model.activeEngine == nil {
+            WelcomePairingView(model: model)
+        } else {
+            settingsSection
+        }
+    }
+
+    private var settingsSection: some View {
+        SettingsEnginesSection(
+            model: model,
+            openAddEngine: {
+                if let openAddEngine {
+                    openAddEngine()
+                } else {
+                    model.preselectedNearbyHost = nil
+                    model.addingEngine = true
+                }
+            },
+            requestRemoveEngine: { engine in
+                if let requestRemoveEngine {
+                    requestRemoveEngine(engine)
+                } else {
+                    model.removeEngine(engine.nodeId)
+                }
+            }
+        )
+    }
+}
+
+private struct WelcomePairingView: View {
+    let model: MobileModel
+    @Environment(\.magicLanguage) private var lang
+    @Environment(\.magicStyle) private var style
+
+    var body: some View {
+        VStack(spacing: 20) {
+            MagicBrandMark().fill(style.brand).frame(width: 40, height: 37)
+            Text(lang("连接你的 Magic Engine", "Connect your Magic Engine"))
+                .font(.title3.weight(.semibold))
+            Text(lang("选择局域网内附近的 Mac，或扫码 / 粘贴设备邀请。",
+                      "Choose a nearby Mac on your network, or scan / paste a device invite."))
+                .foregroundStyle(style.secondary)
+                .multilineTextAlignment(.center)
+                .font(.subheadline)
+            NearbyWelcomeList(paused: model.addingEngine) { host in
+                model.preselectedNearbyHost = host
+                model.addingEngine = true
+            }
+            Button {
+                model.preselectedNearbyHost = nil
+                model.addingEngine = true
+            } label: {
+                Label(lang("添加引擎或扫码", "Add Engine or Scan Code"), systemImage: "qrcode.viewfinder")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(style.brand)
+            .foregroundStyle(style.onAccent)
+        }
+        .frame(maxWidth: 360)
+        .padding(24)
+    }
+}
+
+private struct NearbyWelcomeList: View {
+    let paused: Bool
+    let select: (DiscoveredNearbyHost) -> Void
+    @State private var nearby = NearbyPairingBrowser()
+    @Environment(\.magicLanguage) private var lang
+    @Environment(\.magicStyle) private var style
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(lang("附近的 Mac", "Nearby Macs"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(style.muted)
+                .padding(.horizontal, 4)
+            if nearby.hosts.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lang("正在搜索附近的 Mac…", "Searching for nearby Macs…"))
+                            .font(.subheadline)
+                            .foregroundStyle(style.secondary)
+                        Text(lang("Mac 需开启监听并打开「允许附近设备配对」。",
+                                  "Enable listening and “Allow nearby pairing” on your Mac."))
+                            .font(.caption)
+                            .foregroundStyle(style.muted)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(12)
+                .background(style.elevated, in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(nearby.hosts.enumerated()), id: \.element.id) { index, host in
+                        if index > 0 { style.hairline.frame(height: 0.5).padding(.leading, 44) }
+                        Button { select(host) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "laptopcomputer")
+                                    .foregroundStyle(style.brand)
+                                    .frame(width: 20)
+                                Text(host.hostName)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(style.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(style.muted)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .background(style.elevated, in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
+            }
+        }
+        .task(id: paused) {
+            if paused {
+                nearby.stop()
+            } else {
+                nearby.start(includePeerToPeer: true)
+            }
+        }
+        .onDisappear { nearby.stop() }
+    }
+}
+
+private struct SettingsEnginesSection: View {
+    let model: MobileModel
+    let openAddEngine: () -> Void
+    let requestRemoveEngine: (PairedEngine) -> Void
     private var store: CompanionStore { model.store }
     @EnvironmentObject private var push: MobilePushDeepLinkRouter
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
     @Environment(\.openURL) private var openURL
-    @State private var scanning = false
-    @State private var removing = false
-    @State private var failure = TransientNotice()
 
     var body: some View {
-        Group {
-            if model.invite == nil {
-                VStack(spacing: 18) {
-                    MagicBrandMark().fill(style.brand).frame(width: 40, height: 37)
-                    Text(lang("连接你的 Magic Engine", "Connect your Magic Engine"))
-                        .font(.title3.weight(.semibold))
-                    Text(lang("在 Mac 工作台打开「引擎与节点」，点「配对设备」。填写设备名称和接入地址，再点「生成邀请」。",
-                              "On your Mac, go to Engines → Pair Device. Enter a device name and endpoint, then choose Generate Invite."))
-                        .foregroundStyle(style.secondary).multilineTextAlignment(.center)
-                    scanButton.buttonStyle(.borderedProminent).controlSize(.large).tint(style.brand)
-                        .foregroundStyle(style.onAccent)
-                    pairingStatus
-                }.frame(maxWidth: 320).padding(24)
-            } else {
-                settings
-            }
-        }
-        .disabled(connecting)
-        .sheet(isPresented: $scanning) {
-            PairNodeScannerSheet(pair: model.beginPairing)
-        }
-        .onDisappear {
-            switch model.pairing {
-            case .confirm, .rejected: model.pairing = nil
-            default: break
-            }
-        }
-        .task(id: model.pairing) {
-            guard case .connecting(let code) = model.pairing else { return }
-            do {
-                try await store.pair(code)
-                model.changePairing(code)
-            } catch let error as URLError where error.code == .userAuthenticationRequired {
-                model.pairing = .rejected
-            } catch {
-                model.pairing = .failed(code)
-                failure.show(error.localizedDescription, isError: true)
-            }
-        }
-    }
-
-    private var scanButton: some View {
-        Button { scanning = true } label: {
-            Label(lang("扫码配对", "Scan Pairing Code"), systemImage: "qrcode.viewfinder")
-        }
-    }
-
-    @ViewBuilder private var pairingStatus: some View {
-        switch model.pairing {
-        case .connecting(let code):
-            ProgressView(lang("正在连接 \(code.endpoint)", "Connecting to \(code.endpoint)"))
-        case .confirm(let code):
-            Text(lang("切换到 \(code.endpoint) 将清除未发送的草稿。", "Switching to \(code.endpoint) will discard unsent drafts."))
-            Button(lang("切换并配对", "Switch & Pair"), role: .destructive) { model.pairing = .connecting(code) }
-            Button(lang("取消", "Cancel")) { model.pairing = nil }
-        case .failed(let code):
-            HStack {
-                Button { model.beginPairing(code) } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(lang("重试配对", "Retry Pairing")).foregroundStyle(style.brand)
-                            Text(code.endpoint).font(.footnote).foregroundStyle(style.muted)
-                        }
-                    } icon: { Image(systemName: "arrow.clockwise").foregroundStyle(style.brand) }
-                }
-                Spacer()
-                Button(lang("取消", "Cancel")) { model.pairing = nil }
-                    .foregroundStyle(style.secondary).frame(minHeight: 44)
-            }.buttonStyle(.borderless)
-            if let message = failure.text {
-                Text(message).font(.footnote).foregroundStyle(style.danger)
-            }
-        case .rejected:
-            Text(lang("此邀请已失效，请在 Mac 上生成新配对码。", "This invite is no longer valid. Create a new code on the Mac."))
-                .font(.footnote).foregroundStyle(style.secondary)
-        case nil: EmptyView()
-        }
-    }
-
-    private var settings: some View {
+        let activeId = model.activeEngine?.nodeId
+        let peers = store.projection?.cluster?.peers ?? store.cachedPeers
         Section(lang("引擎与配对", "Engines & Pairing")) {
-            if let invite = model.invite {
-                LabeledContent(invite.endpoint) {
-                    if store.connected {
-                        Text(lang("在线", "Online")).foregroundStyle(style.ok)
-                    } else if store.connecting {
-                        Text(lang("连接中", "Connecting")).foregroundStyle(style.muted)
-                    } else if store.pairingRejected {
-                        Text(lang("授权失效", "Access revoked")).foregroundStyle(style.warn)
-                    } else {
-                        Button(lang("重新连接", "Reconnect")) { store.connect(invite: invite) }
+            ForEach(model.engines) { engine in
+                let isActive = engine.nodeId == activeId
+                engineRow(engine, isActive: isActive)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(lang("移除", "Remove"), role: .destructive) {
+                            requestRemoveEngine(engine)
+                        }
+                    }
+                if isActive {
+                    LabeledContent(lang("授权 ID", "Grant ID")) {
+                        Text(engine.shortDeviceId).fontDesign(.monospaced).textSelection(.enabled)
                     }
                 }
-                LabeledContent(lang("授权 ID", "Grant ID")) {
-                    Text(invite.shortDeviceId).fontDesign(.monospaced).textSelection(.enabled)
-                }
             }
-            ForEach(store.projection?.cluster?.peers ?? [], id: \.nodeId) { peer in
+            ForEach(peers, id: \.nodeId) { peer in
                 LabeledContent(peer.label ?? peer.name) {
                     switch peer.state {
                     case .online: Text(lang("在线", "Online")).foregroundStyle(style.ok)
@@ -123,8 +183,9 @@ struct MobilePairingSection: View {
                     }
                 }
             }
-            scanButton
-            pairingStatus
+            Button(action: openAddEngine) {
+                Label(lang("添加引擎（附近 Mac / 扫码）", "Add Engine (Nearby Mac / QR)"), systemImage: "plus.circle")
+            }
             if store.connected {
                 if push.authorization == .notDetermined {
                     Button(lang("启用锁屏通知", "Enable Lock Screen Alerts")) { Task { await push.enable(store: store) } }
@@ -144,98 +205,122 @@ struct MobilePairingSection: View {
                     }
                 }
             }
-            if model.invite != nil {
-                Button(lang("移除此配对", "Remove Pairing"), role: .destructive) { removing = true }
-                    .confirmationDialog(lang("从本设备移除配对？", "Remove pairing from this device?"),
-                                        isPresented: $removing, titleVisibility: .visible) {
-                        Button(lang("移除", "Remove"), role: .destructive, action: remove)
-                        Button(lang("取消", "Cancel"), role: .cancel) {}
-                    } message: {
-                        if model.hasDraft {
-                            Text(lang("未发送的草稿会被清除。重新连接需再次扫码。", "Unsent drafts will be discarded. Scan the code again to reconnect."))
-                        } else {
-                            Text(lang("重新连接需再次扫码。Mac 上的授权仍然有效。", "Scan the code again to reconnect. The Mac will keep this authorization."))
-                        }
-                    }
+            if let active = model.activeEngine {
+                Button(lang("移除当前引擎", "Remove Current Engine"), role: .destructive) {
+                    requestRemoveEngine(active)
+                }
             }
         }
     }
 
-    private var connecting: Bool {
-        if case .connecting = model.pairing { true } else { false }
-    }
-
-    private func remove() {
-        do {
-            try PairingKeychain.remove()
-            model.changePairing(nil)
-        } catch { store.error = error.localizedDescription }
+    @ViewBuilder private func engineRow(_ engine: PairedEngine, isActive: Bool) -> some View {
+        let displayName = engine.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? engine.endpoint : engine.name
+        if isActive {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayName).foregroundStyle(style.primary)
+                    Text(engine.endpoint).font(.caption).foregroundStyle(style.muted)
+                }
+                Spacer()
+                if store.connected {
+                    Text(lang("在线", "Online")).foregroundStyle(style.ok)
+                } else if store.connecting {
+                    Text(lang("连接中", "Connecting")).foregroundStyle(style.brand)
+                } else if store.pairingRejected {
+                    Text(lang("授权失效", "Access revoked")).foregroundStyle(style.warn)
+                } else {
+                    Button(lang("重新连接", "Reconnect")) { model.connectActiveEngine() }
+                        .buttonStyle(.borderless)
+                }
+            }
+        } else {
+            Button { model.switchEngine(to: engine.nodeId) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName).foregroundStyle(style.primary)
+                        Text(engine.endpoint).font(.caption).foregroundStyle(style.muted)
+                    }
+                    Spacer()
+                    Text(lang("切换", "Switch")).font(.footnote).foregroundStyle(style.muted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 
-struct PairNodeScannerSheet: View {
-    let pair: (CompanionInvite) -> Void
-    @Environment(\.magicLanguage) private var lang
-    @Environment(\.magicStyle) private var style
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
-    @State private var camera: Camera = .waiting
-    @State private var notice = TransientNotice()
-    @State private var engines = [String]()
-    @State private var browser = NWBrowser(for: .bonjour(type: "_magiccode._tcp", domain: nil), using: .tcp)
+struct AddEngineSheet: View {
+    let model: MobileModel
+    var initialHost: DiscoveredNearbyHost? = nil
+
+    private enum Phase {
+        case browsing
+        case verifying(host: DiscoveredNearbyHost, hostName: String, code: String)
+        case connecting(label: String)
+        case failed(message: String, retryHost: DiscoveredNearbyHost?, retryInvite: CompanionInvite?)
+        case rejected
+    }
 
     private enum Camera {
         case waiting, ready, unavailable(String)
     }
 
+    @Environment(\.magicLanguage) private var lang
+    @Environment(\.magicStyle) private var style
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+
+    @State private var phase: Phase = .browsing
+    @State private var nearby = NearbyPairingBrowser()
+    @State private var pairingTask: Task<Void, Never>?
+    @State private var handledInitialHost = false
+    @State private var showScanner = false
+    @State private var camera: Camera = .waiting
+    @State private var scanNotice = TransientNotice()
+
+    private var shouldBrowse: Bool {
+        guard case .browsing = phase else { return false }
+        return initialHost == nil || handledInitialHost
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    Group {
-                        switch camera {
-                        case .waiting: ProgressView()
-                        case .ready: CodeScanner(scanned: read) { camera = .unavailable($0) }
-                        case .unavailable(let reason):
-                            VStack(spacing: 12) {
-                                Text(reason).foregroundStyle(style.muted).multilineTextAlignment(.center)
-                                if AVCaptureDevice.authorizationStatus(for: .video) == .denied {
-                                    Button(lang("打开设置", "Open Settings")) { openURL(URL(string: UIApplication.openSettingsURLString)!) }
-                                }
-                                PasteButton(payloadType: String.self) { values in
-                                    if let text = values.first { read(text) }
-                                }
-                            }.padding()
-                        }
-                    }.frame(width: 240, height: 240).background(style.elevated).clipShape(.rect(cornerRadius: 16))
-                    if let message = notice.text { Text(message).foregroundStyle(style.warn) }
-                    Text(lang("扫描 Mac 上的配对码。需要重新扫码时，在「引擎与节点」的设备列表中点「显示配对码」。",
-                              "Scan the code on your Mac. To scan again, open Engines and choose Show Pairing Code next to your device."))
-                        .multilineTextAlignment(.center)
-                    if !engines.isEmpty {
-                        Text(lang("附近的引擎", "Nearby engines")).font(.headline)
-                        ForEach(engines, id: \.self) { Text($0).foregroundStyle(style.muted) }
-                    }
-                }.padding()
+                content
+                    .frame(maxWidth: 460)
+                    .frame(maxWidth: .infinity)
+                    .padding(20)
             }
             .background(style.bg)
-            .navigationTitle(lang("扫码配对", "Scan Pairing Code"))
+            .navigationTitle(lang("添加引擎", "Add Engine"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(lang("关闭", "Close")) { dismiss() } }
-        }
-        .task {
-            browser.browseResultsChangedHandler = { results, _ in
-                let names = results.compactMap { item -> String? in
-                    guard case .service(let name, _, _, _) = item.endpoint else { return nil }
-                    return name
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(lang("关闭", "Close")) {
+                        pairingTask?.cancel()
+                        dismiss()
+                    }
                 }
-                Task { @MainActor in engines = Set(names).sorted() }
             }
-            browser.start(queue: .main)
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .onAppear {
+            if let initialHost, !handledInitialHost {
+                handledInitialHost = true
+                startNearbyPairing(initialHost)
+            }
+        }
+        .task(id: shouldBrowse) {
+            if shouldBrowse {
+                nearby.start(includePeerToPeer: true)
+            } else {
+                nearby.stop()
+            }
+        }
+        .task(id: showScanner && shouldBrowse && scenePhase == .active) {
+            guard showScanner, shouldBrowse, scenePhase == .active else { return }
             if !DataScannerViewController.isSupported {
                 camera = .unavailable(lang("设备不支持扫码，请粘贴设备邀请。", "Scanning isn’t supported. Paste the device invite."))
             } else if await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable {
@@ -244,15 +329,333 @@ struct PairNodeScannerSheet: View {
                 camera = .unavailable(lang("请允许相机访问，或粘贴设备邀请。", "Allow camera access or paste the device invite."))
             }
         }
-        .onDisappear { browser.cancel() }
+        .onDisappear {
+            pairingTask?.cancel()
+            pairingTask = nil
+            nearby.stop()
+        }
     }
 
-    private func read(_ text: String) {
+    @ViewBuilder private var content: some View {
+        switch phase {
+        case .browsing:
+            browsingView
+        case .verifying(_, let hostName, let code):
+            verifyingView(hostName: hostName, code: code)
+        case .connecting(let label):
+            connectingView(label: label)
+        case .failed(let message, let retryHost, let retryInvite):
+            failedView(message: message, retryHost: retryHost, retryInvite: retryInvite)
+        case .rejected:
+            rejectedView
+        }
+    }
+
+    private var browsingView: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(lang("附近的 Mac", "Nearby Macs"))
+                    .font(.headline)
+                if nearby.hosts.isEmpty {
+                    HStack(spacing: 12) {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(lang("正在搜索附近的 Mac…", "Searching for nearby Macs…"))
+                                .font(.subheadline)
+                                .foregroundStyle(style.secondary)
+                            Text(lang("Mac 需开启监听并打开「允许附近设备配对」。",
+                                      "Make sure your Mac is listening and has “Allow nearby pairing” enabled."))
+                                .font(.caption)
+                                .foregroundStyle(style.muted)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                    .background(style.elevated, in: .rect(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(nearby.hosts.enumerated()), id: \.element.id) { index, host in
+                            if index > 0 { style.hairline.frame(height: 0.5).padding(.leading, 46) }
+                            nearbyRow(host)
+                        }
+                    }
+                    .background(style.elevated, in: .rect(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text(lang("扫码或粘贴邀请", "Scan Code or Paste Invite"))
+                    .font(.headline)
+                Text(lang("用于连接远程、Tailscale 或无界面 Engine。",
+                          "Use for remote, Tailscale, or headless Engines."))
+                    .font(.caption)
+                    .foregroundStyle(style.muted)
+                HStack(spacing: 12) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { showScanner.toggle() }
+                    } label: {
+                        Label(showScanner ? lang("收起相机", "Hide Camera") : lang("扫码配对", "Scan QR"),
+                              systemImage: "qrcode.viewfinder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(style.brand)
+                    .foregroundStyle(style.onAccent)
+
+                    PasteButton(payloadType: String.self) { values in
+                        if let text = values.first { readInvite(text) }
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+                if showScanner {
+                    scannerCard
+                }
+                if let message = scanNotice.text {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(style.warn)
+                }
+            }
+        }
+    }
+
+    private func nearbyRow(_ host: DiscoveredNearbyHost) -> some View {
+        let alreadyPaired = !host.nodeId.isEmpty && model.engines.contains { $0.nodeId == host.nodeId }
+        return Button { startNearbyPairing(host) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "laptopcomputer")
+                    .foregroundStyle(style.brand)
+                    .frame(width: 22)
+                Text(host.hostName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(style.primary)
+                    .lineLimit(1)
+                Spacer()
+                if alreadyPaired {
+                    Text(lang("已配对", "Paired"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(style.ok)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(style.ok.opacity(0.14), in: Capsule())
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(style.muted)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var scannerCard: some View {
+        VStack(spacing: 12) {
+            Group {
+                switch camera {
+                case .waiting:
+                    ProgressView()
+                case .ready:
+                    CodeScanner(scanned: readInvite) { camera = .unavailable($0) }
+                case .unavailable(let reason):
+                    VStack(spacing: 12) {
+                        Text(reason)
+                            .font(.subheadline)
+                            .foregroundStyle(style.muted)
+                            .multilineTextAlignment(.center)
+                        if AVCaptureDevice.authorizationStatus(for: .video) == .denied {
+                            Button(lang("打开设置", "Open Settings")) {
+                                openURL(URL(string: UIApplication.openSettingsURLString)!)
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 240)
+            .background(style.elevated, in: .rect(cornerRadius: 16))
+            .clipShape(.rect(cornerRadius: 16))
+            Text(lang("扫描 Mac 上「引擎与节点」中显示的配对码。",
+                      "Scan the pairing code shown under Engines on your Mac."))
+                .font(.caption)
+                .foregroundStyle(style.muted)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private func verifyingView(hostName: String, code: String) -> some View {
+        VStack(spacing: 20) {
+            Image(systemName: "laptopcomputer")
+                .font(.largeTitle)
+                .foregroundStyle(style.brand)
+            Text(code)
+                .font(.system(size: 38, weight: .semibold, design: .monospaced))
+                .tracking(3)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .background(style.elevated, in: .rect(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(style.hairline, lineWidth: 0.5))
+                .accessibilityLabel(lang("验证码 \(code)", "Verification code \(code)"))
+            ProgressView()
+            Text(lang("请在「\(hostName)」上核对 6 位码并点击「允许」",
+                      "Check the 6-digit code on “\(hostName)” and tap Allow."))
+                .font(.subheadline)
+                .foregroundStyle(style.secondary)
+                .multilineTextAlignment(.center)
+            Button(lang("取消", "Cancel")) { cancelPairing() }
+                .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 32)
+    }
+
+    private func connectingView(label: String) -> some View {
+        VStack(spacing: 16) {
+            ProgressView()
+            Text(lang("正在连接 \(label)…", "Connecting to \(label)…"))
+                .font(.subheadline)
+                .foregroundStyle(style.secondary)
+                .multilineTextAlignment(.center)
+            Button(lang("取消", "Cancel")) { cancelPairing() }
+                .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 48)
+    }
+
+    private func failedView(message: String, retryHost: DiscoveredNearbyHost?, retryInvite: CompanionInvite?) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.largeTitle)
+                .foregroundStyle(style.warn)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(style.danger)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                Button(lang("返回", "Back")) { phase = .browsing }
+                    .buttonStyle(.bordered)
+                if let retryHost {
+                    Button(lang("重试", "Retry")) { startNearbyPairing(retryHost) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(style.brand)
+                        .foregroundStyle(style.onAccent)
+                } else if let retryInvite {
+                    Button(lang("重试", "Retry")) { startInvitePairing(retryInvite) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(style.brand)
+                        .foregroundStyle(style.onAccent)
+                }
+            }
+        }
+        .padding(.vertical, 32)
+    }
+
+    private var rejectedView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "key.slash")
+                .font(.largeTitle)
+                .foregroundStyle(style.warn)
+            Text(lang("此邀请已失效，请在 Mac 上重新生成配对码或使用附近设备配对。",
+                      "This invite is no longer valid. Create a new code on the Mac or pair nearby."))
+                .font(.subheadline)
+                .foregroundStyle(style.secondary)
+                .multilineTextAlignment(.center)
+            Button(lang("返回", "Back")) { phase = .browsing }
+                .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 32)
+    }
+
+    private func cancelPairing() {
+        pairingTask?.cancel()
+        pairingTask = nil
+        phase = .browsing
+    }
+
+    private func readInvite(_ text: String) {
         do {
             let code = try JSONDecoder().decode(CompanionInvite.self, from: Data(text.utf8))
-            pair(code)
-            dismiss()
-        } catch { notice.show(lang("请使用 Magic Code 的设备配对码。", "Use a Magic Code device pairing code."), isError: true) }
+            scanNotice.clear()
+            startInvitePairing(code)
+        } catch {
+            scanNotice.show(lang("请使用 Magic Code 的设备配对码。", "Use a Magic Code device pairing code."), isError: true)
+        }
+    }
+
+    private func startNearbyPairing(_ host: DiscoveredNearbyHost) {
+        pairingTask?.cancel()
+        nearby.stop()
+        showScanner = false
+        phase = .connecting(label: host.hostName)
+        let deviceName = UIDevice.current.name
+        let expectedNodeId = host.nodeId.isEmpty ? nil : host.nodeId
+        pairingTask = Task {
+            do {
+                let grant = try await NearbyPairingClient.requestPairing(
+                    to: host.endpoint,
+                    expectedNodeId: expectedNodeId,
+                    deviceName: deviceName,
+                    onChallenge: { hostName, code in
+                        phase = .verifying(host: host, hostName: hostName, code: code)
+                    }
+                )
+                try Task.checkCancellation()
+                let paired = PairedEngine(
+                    invite: grant.invite,
+                    name: grant.hostName,
+                    fallbackEndpoints: grant.endpoints,
+                    serviceName: grant.serviceName
+                )
+                phase = .connecting(label: paired.name)
+                do {
+                    _ = try await model.store.pair(engine: paired) { updated in
+                        model.addOrUpdateEngine(updated, alreadyConnected: true)
+                    }
+                    dismiss()
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .userAuthenticationRequired {
+                    phase = .rejected
+                } catch {
+                    model.addOrUpdateEngine(paired, alreadyConnected: true)
+                    model.connectActiveEngine()
+                    model.store.notice.show(
+                        lang("已完成附近设备授权，请接入同一局域网或 Tailscale 后连接。",
+                             "Authorized nearby. Join the same Wi-Fi or Tailscale to connect.")
+                    )
+                    dismiss()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                phase = .failed(message: error.localizedDescription, retryHost: host, retryInvite: nil)
+            }
+        }
+    }
+
+    private func startInvitePairing(_ code: CompanionInvite) {
+        pairingTask?.cancel()
+        nearby.stop()
+        showScanner = false
+        let paired = PairedEngine(invite: code)
+        phase = .connecting(label: paired.endpoint)
+        pairingTask = Task {
+            do {
+                _ = try await model.store.pair(engine: paired) { updated in
+                    model.addOrUpdateEngine(updated, alreadyConnected: true)
+                }
+                dismiss()
+            } catch is CancellationError {
+                return
+            } catch let error as URLError where error.code == .userAuthenticationRequired {
+                phase = .rejected
+            } catch {
+                phase = .failed(message: error.localizedDescription, retryHost: nil, retryInvite: code)
+            }
+        }
     }
 }
 

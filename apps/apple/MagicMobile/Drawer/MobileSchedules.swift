@@ -39,10 +39,17 @@ struct MobileSchedules: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(lang("新建计划", "New Schedule"), systemImage: "plus") { editing = nil; showEditor = true }
+                    .disabled(!model.store.connected)
             }
         }
         .sheet(isPresented: $showEditor) { ScheduleEditorSheet(store: model.store, editing: editing) }
-        .task(id: ScheduleHistory.Query(store: model.store)) { await model.store.refreshSchedules() }
+        .task(id: ScheduleHistory.Query(store: model.store)) {
+            if model.store.connected {
+                await model.store.refreshSchedules()
+            } else if let gateway = model.activeNodeId {
+                await model.store.hydrateOfflineCache(for: gateway)
+            }
+        }
         .task(id: ScheduleHistory.Query(selected, model.store)) { await history.read(model.store, plan: selected) }
         .confirmationDialog(lang("删除计划？", "Delete schedule?"), isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { plan in
@@ -86,7 +93,7 @@ struct MobileSchedules: View {
                         .padding(.horizontal, 12).frame(minHeight: 28)
                         .background(faulted ? style.brand : style.elevated, in: .rect(cornerRadius: 8))
                         .frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).layoutPriority(1)
+                }.buttonStyle(.plain).layoutPriority(1).disabled(!model.store.connected)
             }.font(.caption)
         }
     }
@@ -97,7 +104,7 @@ struct MobileSchedules: View {
             Spacer()
             Button { perform(plan, .scheduleRunNow(.init(id: plan.id))) } label: {
                 Text(lang("立即运行", "Run Now")).frame(minHeight: 44).contentShape(Rectangle())
-            }
+            }.disabled(!model.store.connected)
             Spacer()
             Menu {
                 Button(lang("编辑", "Edit")) { editing = plan; showEditor = true }
@@ -105,6 +112,7 @@ struct MobileSchedules: View {
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }.accessibilityLabel(lang("计划操作", "Schedule actions"))
+                .disabled(!model.store.connected)
         }.buttonStyle(.borderless)
         if plan.status == .faulted {
             Text(plan.consecutiveFailures > 0 ? plan.lastRunSummary ?? plan.faultReason(lang) : plan.faultReason(lang))
