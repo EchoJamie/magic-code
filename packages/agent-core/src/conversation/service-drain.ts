@@ -15,13 +15,14 @@ import { messageOf } from './input-intake.ts'
 import type { QueueItem, SupplementItem } from './input-ledger.ts'
 import type { LoopRuntime } from './loop-runtime.ts'
 import type { CompactCoordinator } from './service-compact.ts'
+import { dispatchBeforeIdle } from './service-hooks.ts'
 import type { InsertBus } from './service-insert-bus.ts'
 import {
   collectMergedTextExtras,
   holdQueued,
   type AfterUserEntryCallback,
 } from './service-queue-ops.ts'
-import { createEntryCommitHandler, resolveBeforeIdleTurn, settleTurnOutcome } from './service-turn.ts'
+import { createEntryCommitHandler, settleBeforeIdleOutcome, settleTurnOutcome } from './service-turn.ts'
 import type { ConversationDeps, SessionRunState, SessionTurnProgress } from './service-types.ts'
 import type { CollaborationBoundary } from './work-coordination.ts'
 
@@ -131,18 +132,26 @@ async function runDrainLoop(ctx: DrainLoopCtx, holdAllQueued: () => void): Promi
         queues.supplements.length === 0 &&
         hooks.has('beforeIdle')
       ) {
-        const idleStep = await resolveBeforeIdleTurn({
+        const idleCtx = await dispatchBeforeIdle({
           session: deps.session,
           hooks,
           runtime,
           origin,
           originId,
           signal: controller.signal,
-          state,
-          pending: queues.pending,
-          holdQueued: holdAllQueued,
         })
-        if (idleStep === 'break') break
+        await idleCtx.runFinallies()
+        if (
+          settleBeforeIdleOutcome({
+            idleCtx,
+            signal: controller.signal,
+            state,
+            pending: queues.pending,
+            holdQueued: holdAllQueued,
+          }) === 'break'
+        ) {
+          break
+        }
       }
     }
   } catch (error) {

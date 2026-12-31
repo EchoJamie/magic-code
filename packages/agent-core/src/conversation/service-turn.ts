@@ -2,12 +2,10 @@
  * Turn 落账回调与后处理 —— 协调合并项账本对账、未附加项回队、结果分支与空闲前钩子续跑。
  */
 import { pendingViews } from '@magic/protocol'
-import type { RecordId, SessionId, TurnOrigin, UserInput } from '@magic/protocol'
-import type { AgentHookRegistry } from '../hooks/agent-points.ts'
+import type { RecordId, UserInput } from '@magic/protocol'
 import type { EventSink, EventStamper, RecordsService } from '../ports.ts'
 import type { QueueItem } from './input-ledger.ts'
 import type { InputOutcome, LoopRuntime } from './loop-runtime.ts'
-import { runBeforeIdleHook } from './service-hooks.ts'
 import type { AfterUserEntryCallback, MergedTextExtra } from './service-queue-ops.ts'
 import type { ConversationDeps, SessionRunState } from './service-types.ts'
 
@@ -120,31 +118,22 @@ export function settleTurnOutcome(ctx: {
   return 'check-idle'
 }
 
-export async function resolveBeforeIdleTurn(ctx: {
-  readonly session: SessionId
-  readonly hooks: AgentHookRegistry
-  readonly runtime: Pick<LoopRuntime, 'origin' | 'originId'>
-  readonly origin: TurnOrigin
-  readonly originId: string | undefined
+/**
+ * 同步处理 `beforeIdle` 钩子结果（零额外微任务），确保 `holdQueued()` 与 drain `finally` 同拍收敛。
+ */
+export function settleBeforeIdleOutcome(ctx: {
+  readonly idleCtx: { readonly status: string; readonly result: UserInput | undefined }
   readonly signal: AbortSignal
   readonly state: Pick<SessionRunState, 'closed'>
   readonly pending: QueueItem[]
   readonly holdQueued: () => void
-}): Promise<'continue' | 'break'> {
-  const idleCtx = await runBeforeIdleHook({
-    session: ctx.session,
-    hooks: ctx.hooks,
-    runtime: ctx.runtime,
-    origin: ctx.origin,
-    originId: ctx.originId,
-    signal: ctx.signal,
-  })
+}): 'continue' | 'break' {
   if (ctx.signal.aborted || ctx.state.closed) {
     ctx.holdQueued()
     return 'break'
   }
-  if (idleCtx.status === 'handled' && idleCtx.result !== undefined) {
-    ctx.pending.unshift({ input: idleCtx.result, shared: false })
+  if (ctx.idleCtx.status === 'handled' && ctx.idleCtx.result !== undefined) {
+    ctx.pending.unshift({ input: ctx.idleCtx.result, shared: false })
   }
   return 'continue'
 }

@@ -229,7 +229,7 @@ export async function runAfterUserEntry(ctx: {
   await hookCtx.runFinallies()
 }
 
-export async function runBeforeIdleHook(ctx: {
+export function dispatchBeforeIdle(ctx: {
   readonly session: SessionId
   readonly hooks: AgentHookRegistry
   readonly runtime: Pick<LoopRuntime, 'origin' | 'originId'>
@@ -240,7 +240,7 @@ export async function runBeforeIdleHook(ctx: {
   const { session, hooks, runtime, origin, originId, signal } = ctx
   const idleOrigin = runtime.origin ?? origin
   const idleOriginId = runtime.origin !== undefined ? runtime.originId : originId
-  const idleCtx = await hooks.run('beforeIdle', {
+  return hooks.run('beforeIdle', {
     sessionId: session,
     origin: idleOrigin,
     ...(idleOriginId === undefined ? {} : { originId: idleOriginId }),
@@ -248,6 +248,4 @@ export async function runBeforeIdleHook(ctx: {
     input: { session },
     result: undefined,
   })
-  await idleCtx.runFinallies()
-  return idleCtx
 }
