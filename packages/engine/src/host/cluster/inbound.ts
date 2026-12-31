@@ -13,6 +13,7 @@ import {
   CLUSTER_PATH,
   CLUSTER_PROTOCOL,
   COMPANION_PATH,
+  NATIVE_PROTOCOL,
   decodeClusterWireMessage,
   type ClusterErrorCode,
   type ClusterNodeId,
@@ -52,6 +53,23 @@ export type InboundListenerDeps = {
   readonly timings: ClusterResolvedTimings
   readonly log: ClusterLogFn
   readonly fsm: ClusterPeerFsm
+}
+
+export function buildBonjourAdvertisementArgs(
+  name: string,
+  port: number,
+  nodeId?: string,
+): string[] {
+  return [
+    '/usr/bin/dns-sd',
+    '-R',
+    name,
+    '_magiccode._tcp',
+    'local',
+    String(port),
+    ...(nodeId ? [`node=${nodeId}`] : []),
+    `v=${NATIVE_PROTOCOL}`,
+  ]
 }
 
 function createInboundActiveConnection(
@@ -626,7 +644,7 @@ export function createInboundListener(deps: InboundListenerDeps): ClusterInbound
         !['localhost', '127.0.0.1', '::1'].includes(listen.host)
       ) {
         advertisement = Bun.spawn(
-          ['/usr/bin/dns-sd', '-R', options.name, '_magiccode._tcp', 'local', String(listen.port)],
+          buildBonjourAdvertisementArgs(options.name, listen.port, state.selfNodeId),
           {
             stdout: 'ignore',
             stderr: 'ignore',
