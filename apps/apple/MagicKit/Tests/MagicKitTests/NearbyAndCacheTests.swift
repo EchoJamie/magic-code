@@ -347,14 +347,47 @@ private func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool)
     let v4 = NWEndpoint.hostPort(host: .ipv4(try #require(IPv4Address("192.168.1.42"))), port: port)
     #expect(BonjourEngineResolver.endpointString(from: v4) == "192.168.1.42:47471")
 
+    for skippedV4 in ["169.254.185.44", "127.0.0.1", "0.0.0.0"] {
+        let ep = NWEndpoint.hostPort(host: .ipv4(try #require(IPv4Address(skippedV4))), port: port)
+        #expect(BonjourEngineResolver.endpointString(from: ep) == nil)
+    }
+
     let globalV6 = NWEndpoint.hostPort(host: .ipv6(try #require(IPv6Address("2001:db8::1"))), port: port)
     #expect(BonjourEngineResolver.endpointString(from: globalV6) == "[2001:db8::1]:47471")
 
-    let linkLocalV6 = NWEndpoint.hostPort(host: .ipv6(try #require(IPv6Address("fe80::1"))), port: port)
-    #expect(BonjourEngineResolver.endpointString(from: linkLocalV6) == nil)
+    for skippedV6 in ["fe80::1", "::1", "::"] {
+        let ep = NWEndpoint.hostPort(host: .ipv6(try #require(IPv6Address(skippedV6))), port: port)
+        #expect(BonjourEngineResolver.endpointString(from: ep) == nil)
+    }
 
     let named = NWEndpoint.hostPort(host: .name("studio.local.", nil), port: port)
     #expect(BonjourEngineResolver.endpointString(from: named) == "studio.local:47471")
+}
+
+@Test @MainActor func nearbyBonjourStatusDefaultsAndResetsOnStop() async throws {
+    let advertiser = NearbyPairingAdvertiser()
+    advertiser.start(
+        nodeId: testNodeA,
+        hostName: "TestMac",
+        listenPort: 47471,
+        includePeerToPeer: false,
+        advertiseBonjour: false,
+        bonjourRegistrationTimeout: .milliseconds(50)
+    )
+    try await Task.sleep(for: .milliseconds(120))
+    #expect(advertiser.bonjourRegistered == false)
+    #expect(advertiser.bonjourBlocked == false)
+    advertiser.stop()
+    #expect(advertiser.active == false)
+    #expect(advertiser.bonjourRegistered == false)
+    #expect(advertiser.bonjourBlocked == false)
+
+    let browser = NearbyPairingBrowser()
+    #expect(browser.localNetworkDenied == false)
+    #expect(browser.browseError == nil)
+    browser.stop()
+    #expect(browser.localNetworkDenied == false)
+    #expect(browser.browseError == nil)
 }
 
 @Test @MainActor func offlineCacheStoreRoundTripLRURemoveAndHydration() async throws {

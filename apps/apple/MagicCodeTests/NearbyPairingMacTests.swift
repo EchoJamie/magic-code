@@ -43,6 +43,11 @@ import XCTest
         let reloaded = AppModel(validationRoot: root)
         XCTAssertFalse(reloaded.allowNearbyPairing)
         XCTAssertFalse(reloaded.nearbyPairing.active)
+
+        reloaded.retryNearbyPairing()
+        XCTAssertFalse(reloaded.nearbyPairing.active)
+        XCTAssertFalse(reloaded.nearbyPairing.bonjourRegistered)
+        XCTAssertFalse(reloaded.nearbyPairing.bonjourBlocked)
     }
 
     func testPromptWindowDoesNotChangeLongLivedWindowsActivationPolicy() {

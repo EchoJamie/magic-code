@@ -12,6 +12,11 @@ public final class BonjourEngineResolver: Sendable {
         case .ipv4(let v4):
             let bytes = [UInt8](v4.rawValue)
             guard bytes.count == 4 else { return nil }
+            // 跳过回环、未指定与 USB NCM 等链路本地地址 (169.254.0.0/16)，避免拔线后地址失效。
+            if bytes[0] == 127 || (bytes[0] == 169 && bytes[1] == 254) ||
+                (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0) {
+                return nil
+            }
             var addr = in_addr()
             bytes.withUnsafeBytes { raw in
                 withUnsafeMutableBytes(of: &addr.s_addr) { dst in
@@ -24,8 +29,9 @@ public final class BonjourEngineResolver: Sendable {
         case .ipv6(let v6):
             let bytes = [UInt8](v6.rawValue)
             guard bytes.count == 16 else { return nil }
-            // 跳过 fe80:: 链路本地地址，避免 TLS/URL 端点携带接口作用域后缀。
+            // 跳过 fe80:: 链路本地地址及 :: / ::1，避免 TLS/URL 端点携带接口作用域后缀或回环地址。
             if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return nil }
+            if bytes[0..<15].allSatisfy({ $0 == 0 }) && (bytes[15] == 0 || bytes[15] == 1) { return nil }
             var addr = in6_addr()
             bytes.withUnsafeBytes { raw in
                 withUnsafeMutableBytes(of: &addr) { dst in
@@ -91,6 +97,13 @@ public final class BonjourEngineResolver: Sendable {
     private static func probe(service: NWEndpoint, state: ResolverState, queue: DispatchQueue) {
         let key = "\(service)"
         guard state.beginProbe(key: key) else { return }
+
+        let wifiV4Params = NWParameters.tcp
+        wifiV4Params.requiredInterfaceType = .wifi
+        if let ip = wifiV4Params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+            ip.version = .v4
+        }
+        startProbe(service: service, params: wifiV4Params, state: state, queue: queue)
 
         let v4Params = NWParameters.tcp
         if let ip = v4Params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {

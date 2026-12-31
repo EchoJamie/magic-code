@@ -80,6 +80,7 @@ private struct NearbyWelcomeList: View {
     let select: (DiscoveredNearbyHost) -> Void
     @State private var nearby = NearbyPairingBrowser()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
 
@@ -91,7 +92,41 @@ private struct NearbyWelcomeList: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(style.muted)
                 .padding(.horizontal, 4)
-            if nearby.hosts.isEmpty {
+            if nearby.hosts.isEmpty && (nearby.localNetworkDenied || nearby.browseError != nil) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .foregroundStyle(style.warn)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(lang("无法搜索附近设备", "Cannot Search Nearby Devices"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(style.primary)
+                            if let error = nearby.browseError, !error.isEmpty {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(style.muted)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 10) {
+                        if nearby.localNetworkDenied,
+                           let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                            Button(lang("前往设置", "Open Settings")) { openURL(settingsURL) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                        Button(lang("重试", "Retry")) {
+                            nearby.start(includePeerToPeer: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(12)
+                .background(style.elevated, in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
+            } else if nearby.hosts.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     VStack(alignment: .leading, spacing: 2) {
@@ -359,7 +394,41 @@ struct AddEngineSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(lang("附近的 Mac", "Nearby Macs"))
                     .font(.headline)
-                if nearby.hosts.isEmpty {
+                if nearby.hosts.isEmpty && (nearby.localNetworkDenied || nearby.browseError != nil) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .foregroundStyle(style.warn)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(lang("无法搜索附近设备", "Cannot Search Nearby Devices"))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(style.primary)
+                                if let error = nearby.browseError, !error.isEmpty {
+                                    Text(error)
+                                        .font(.caption)
+                                        .foregroundStyle(style.muted)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        HStack(spacing: 10) {
+                            if nearby.localNetworkDenied,
+                               let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                                Button(lang("前往设置", "Open Settings")) { openURL(settingsURL) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                            Button(lang("重试", "Retry")) {
+                                nearby.start(includePeerToPeer: true)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(14)
+                    .background(style.elevated, in: .rect(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
+                } else if nearby.hosts.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView().controlSize(.small)
                         VStack(alignment: .leading, spacing: 3) {

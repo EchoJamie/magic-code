@@ -5,6 +5,14 @@ import Observation
 
 public let NEARBY_PAIRING_SERVICE_TYPE = "_magicpair._tcp"
 private let MAX_PAIRING_FRAME_BYTES = 65_536
+private let DNS_SERVICE_POLICY_DENIED: Int32 = -65570
+
+private func isLocalNetworkPolicyDenied(_ error: NWError) -> Bool {
+    if case .dns(let code) = error, code == DNS_SERVICE_POLICY_DENIED {
+        return true
+    }
+    return false
+}
 
 private struct FrameEnvelope: Decodable {
     let type: String
@@ -343,6 +351,8 @@ private enum NearbyFrameIO {
 public final class NearbyPairingAdvertiser {
     public private(set) var active = false
     public private(set) var port: UInt16?
+    public private(set) var bonjourRegistered = false
+    public private(set) var bonjourBlocked = false
     public private(set) var pendingRequest: PendingNearbyPairRequest?
     public private(set) var lastError: String?
 
@@ -356,6 +366,7 @@ public final class NearbyPairingAdvertiser {
     }
 
     @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var registrationTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var nodeId: String = ""
     @ObservationIgnored private var hostName: String = ""
     @ObservationIgnored private var handshakeTimeout: Duration = .seconds(10)
@@ -368,11 +379,16 @@ public final class NearbyPairingAdvertiser {
 
     public func start(nodeId: String, hostName: String, listenPort: Int,
                       includePeerToPeer: Bool = true, advertiseBonjour: Bool = true,
-                      handshakeTimeout: Duration = .seconds(10)) {
+                      handshakeTimeout: Duration = .seconds(10),
+                      bonjourRegistrationTimeout: Duration = .seconds(3)) {
         stop()
         self.nodeId = nodeId
         self.hostName = hostName
         self.handshakeTimeout = handshakeTimeout
+        bonjourRegistered = false
+        bonjourBlocked = false
+        registrationTimeoutTask?.cancel()
+        registrationTimeoutTask = nil
         lastError = nil
 
         let params = NWParameters.tcp
@@ -395,6 +411,22 @@ public final class NearbyPairingAdvertiser {
                     "port": String(listenPort)
                 ])
             )
+            newListener.serviceRegistrationUpdateHandler = { [weak self] change in
+                Task { @MainActor in
+                    guard let self, self.listener === newListener else { return }
+                    switch change {
+                    case .add:
+                        self.bonjourRegistered = true
+                        self.bonjourBlocked = false
+                        self.registrationTimeoutTask?.cancel()
+                        self.registrationTimeoutTask = nil
+                    case .remove:
+                        self.bonjourRegistered = false
+                    @unknown default:
+                        break
+                    }
+                }
+            }
         }
         listener = newListener
         newListener.stateUpdateHandler = { [weak self] state in
@@ -405,11 +437,34 @@ public final class NearbyPairingAdvertiser {
                     self.active = true
                     self.port = newListener.port?.rawValue
                     self.lastError = nil
+                    if advertiseBonjour && !self.bonjourRegistered && self.registrationTimeoutTask == nil {
+                        self.registrationTimeoutTask = Task { [weak self] in
+                            try? await Task.sleep(for: bonjourRegistrationTimeout)
+                            guard !Task.isCancelled, let self,
+                                  self.listener === newListener,
+                                  self.active, !self.bonjourRegistered else { return }
+                            self.bonjourBlocked = true
+                        }
+                    }
+                case .waiting(let error):
+                    if isLocalNetworkPolicyDenied(error) {
+                        self.bonjourBlocked = true
+                        self.registrationTimeoutTask?.cancel()
+                        self.registrationTimeoutTask = nil
+                    }
                 case .failed(let error):
+                    self.registrationTimeoutTask?.cancel()
+                    self.registrationTimeoutTask = nil
+                    self.bonjourRegistered = false
+                    self.bonjourBlocked = isLocalNetworkPolicyDenied(error)
                     self.lastError = error.localizedDescription
                     self.active = false
                     self.port = nil
                 case .cancelled:
+                    self.registrationTimeoutTask?.cancel()
+                    self.registrationTimeoutTask = nil
+                    self.bonjourRegistered = false
+                    self.bonjourBlocked = false
                     self.active = false
                     self.port = nil
                 default:
@@ -482,6 +537,10 @@ public final class NearbyPairingAdvertiser {
     }
 
     public func stop() {
+        registrationTimeoutTask?.cancel()
+        registrationTimeoutTask = nil
+        bonjourRegistered = false
+        bonjourBlocked = false
         let oldListener = listener
         listener = nil
         oldListener?.cancel()
@@ -662,6 +721,7 @@ public final class NearbyPairingAdvertiser {
     }
 
     isolated deinit {
+        registrationTimeoutTask?.cancel()
         listener?.cancel()
         handshakeConnection?.cancel()
         activeSession?.timeoutTask.cancel()
@@ -674,6 +734,8 @@ public final class NearbyPairingAdvertiser {
 @MainActor @Observable
 public final class NearbyPairingBrowser {
     public private(set) var hosts: [DiscoveredNearbyHost] = []
+    public private(set) var localNetworkDenied = false
+    public private(set) var browseError: String?
 
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private let queue = DispatchQueue(label: "com.magiccode.nearby-browser")
@@ -682,6 +744,8 @@ public final class NearbyPairingBrowser {
 
     public func start(includePeerToPeer: Bool = true) {
         stop()
+        localNetworkDenied = false
+        browseError = nil
         let params = NWParameters.tcp
         params.includePeerToPeer = includePeerToPeer
         let newBrowser = NWBrowser(
@@ -689,6 +753,28 @@ public final class NearbyPairingBrowser {
             using: params
         )
         browser = newBrowser
+        newBrowser.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                guard let self, self.browser === newBrowser else { return }
+                switch state {
+                case .ready:
+                    self.localNetworkDenied = false
+                    self.browseError = nil
+                case .waiting(let error), .failed(let error):
+                    if isLocalNetworkPolicyDenied(error) {
+                        self.localNetworkDenied = true
+                        self.browseError = MagicLanguage.system(
+                            "未获得本地网络权限，请在「系统设置 → 隐私与安全性 → 本地网络」中允许 Magic Code。",
+                            "Local Network access is denied. Enable Magic Code in Settings → Privacy & Security → Local Network."
+                        )
+                    } else {
+                        self.browseError = error.localizedDescription
+                    }
+                default:
+                    break
+                }
+            }
+        }
         newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             var byKey: [String: DiscoveredNearbyHost] = [:]
             for result in results {
@@ -728,6 +814,8 @@ public final class NearbyPairingBrowser {
         browser = nil
         old?.cancel()
         hosts = []
+        localNetworkDenied = false
+        browseError = nil
     }
 
     isolated deinit {

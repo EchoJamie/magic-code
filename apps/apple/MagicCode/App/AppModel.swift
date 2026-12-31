@@ -284,6 +284,12 @@ enum AppAppearance: String, CaseIterable {
         }
     }
 
+    func retryNearbyPairing() {
+        activeNearbyConfig = nil
+        nearbyStartingSince = nil
+        syncNearbyPairing()
+    }
+
     private func startNearbyObservation() {
         guard !isValidation, nearbyObserveTask == nil else { return }
         nearbyObserveTask = Task { [weak self] in
